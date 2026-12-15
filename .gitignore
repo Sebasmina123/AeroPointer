@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+
+# Modelos y artefactos locales
+*.task
+*.onnx
+models/
+recordings/
+
+# IDE / sistema
+.vscode/
+.idea/
+.env
+Thumbs.db
+desktop.ini

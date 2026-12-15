@@ -1,0 +1,567 @@
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from aeropointer.config import AppConfig, CameraSettings, load_config
+from aeropointer.core.types import Button, Gesture, HandObservation
+from aeropointer.platform.base import ScreenRect
+from aeropointer.platform.simulation import VirtualMouseBackend
+from aeropointer.runtime import controller as controller_module
+from aeropointer.runtime.controller import RuntimeController, RuntimeSnapshot
+from aeropointer.vision.camera import CameraError
+from tests.conftest import SyntheticHand
+
+
+def wait_until(condition: Callable[[], bool], timeout: float = 4.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return condition()
+
+
+class FakeCamera:
+    def __init__(self, settings: CameraSettings, error: str | None = None) -> None:
+        self.settings = settings
+        self.error = error
+        self.opened = False
+        self.closed = False
+
+    def open(self) -> None:
+        if self.error is not None:
+            raise CameraError(self.error)
+        self.opened = True
+
+    def read(self) -> np.ndarray | None:
+        if not self.opened or self.closed:
+            return None
+        return np.zeros((360, 640, 3), dtype=np.uint8)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeDetector:
+    def __init__(self, model_path: Path) -> None:
+        self.model_path = model_path
+        self.current: HandObservation | None = None
+        self.detections = 0
+        self.closed = False
+        self.fail_with: str | None = None
+
+    def detect(self, frame_bgr: np.ndarray, timestamp_ms: int) -> HandObservation | None:
+        self.detections += 1
+        if self.fail_with is not None:
+            from aeropointer.vision.detector import DetectorError
+
+            raise DetectorError(self.fail_with)
+        return self.current
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeRealBackend(VirtualMouseBackend):
+    name = "real-fake"
+    simulated = False
+
+
+@dataclass
+class Harness:
+    controller: RuntimeController
+    detector: FakeDetector
+    cameras: list[FakeCamera] = field(default_factory=list)
+    backends: list[VirtualMouseBackend] = field(default_factory=list)
+    snapshots: list[RuntimeSnapshot] = field(default_factory=list)
+    previews: list[np.ndarray] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def snapshot_gesture(self, gesture: Gesture) -> bool:
+        return self.controller.latest_snapshot().gesture is gesture
+
+
+def make_harness(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    camera_error: str | None = None,
+    fps: int = 60,
+    real_backend_error: str | None = None,
+) -> Harness:
+    monkeypatch.setattr(controller_module, "ensure_model", lambda **kwargs: tmp_path / "fake.task")
+    config = AppConfig()
+    config.camera.fps = fps
+    harness = Harness(controller=None, detector=None)  # type: ignore[arg-type]
+    detector = FakeDetector(tmp_path / "fake.task")
+    harness.detector = detector
+
+    def on_snapshot(snapshot: RuntimeSnapshot) -> None:
+        harness.snapshots.append(snapshot)
+
+    def on_preview(preview: np.ndarray) -> None:
+        with harness.lock:
+            harness.previews.append(preview)
+
+    def camera_factory(settings: CameraSettings) -> FakeCamera:
+        camera = FakeCamera(settings, camera_error)
+        harness.cameras.append(camera)
+        return camera
+
+    def backend_factory(simulated: bool) -> VirtualMouseBackend:
+        if not simulated and real_backend_error is not None:
+            raise RuntimeError(real_backend_error)
+        backend: VirtualMouseBackend
+        if simulated:
+            backend = VirtualMouseBackend(ScreenRect(0, 0, 1000, 500), initial_cursor=(500, 250))
+        else:
+            backend = FakeRealBackend(ScreenRect(0, 0, 1000, 500), initial_cursor=(320, 200))
+        harness.backends.append(backend)
+        return backend
+
+    harness.controller = RuntimeController(
+        config,
+        config_file=tmp_path / "config.json",
+        on_snapshot=on_snapshot,
+        on_preview=on_preview,
+        backend_factory=backend_factory,
+        detector_factory=lambda model_path: detector,  # type: ignore[arg-type,return-value]
+        camera_factory=camera_factory,  # type: ignore[arg-type]
+    )
+    return harness
+
+
+# ------------------------------------------------------------------ ciclo de vida
+def test_controller_runs_in_simulation_and_tracks_pointer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    point = SyntheticHand(pose="point")
+    h.detector.current = point.observation()
+    h.controller.start()
+    try:
+        assert wait_until(
+            lambda: (
+                h.controller.latest_snapshot().running
+                and not h.controller.latest_snapshot().loading
+            )
+        )
+        snap = h.controller.latest_snapshot()
+        assert snap.simulated is True
+        assert snap.mode == "simulation"
+
+        backend = h.backends[0]
+        assert backend.name == "simulation"
+        # El cursor simulado debe acabar en la posición mapeada de la punta del índice.
+        tip_x, tip_y = point.index_tip
+        nx = (tip_x - 0.18) / (0.82 - 0.18)
+        ny = (tip_y - 0.14) / (0.78 - 0.14)
+        expected_px = (round(nx * 999), round(ny * 499))
+        assert wait_until(lambda: backend.cursor_position() == expected_px)
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        assert wait_until(lambda: h.controller.latest_snapshot().hand_present)
+
+        assert wait_until(lambda: len(h.previews) > 3)
+        preview = h.previews[-1]
+        assert preview.shape == (360, 640, 3)
+        assert preview.dtype == np.uint8
+        assert (preview != 0).any()  # la superposición dibuja la zona activa y el puntero
+
+        assert h.snapshots
+        assert h.snapshots[0].loading is True
+        assert h.cameras[0].opened is True
+    finally:
+        h.controller.stop()
+
+    snap = h.controller.latest_snapshot()
+    assert snap.running is False
+    assert snap.loading is False
+    assert snap.mode == "stopped"
+    assert snap.hand_present is False
+    assert h.cameras[0].closed is True
+    assert h.detector.closed is True
+
+
+def test_controller_start_stop_are_safe_to_repeat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    h.controller.stop()  # detener antes de iniciar no falla
+    h.controller.start()
+    h.controller.start()  # segundo inicio ignorado
+    assert wait_until(lambda: h.controller.latest_snapshot().running)
+    h.controller.stop()
+    h.controller.stop()
+    assert h.controller.latest_snapshot().running is False
+    assert len(h.cameras) == 1
+
+
+# ----------------------------------------------------------------------- gestos
+def test_controller_pinch_clicks_drags_and_releases(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    point = SyntheticHand(pose="point")
+    h.detector.current = point.observation()
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        backend = h.backends[0]
+
+        pinched = point.with_pinch(0.1)
+        h.detector.current = pinched.observation()
+        assert wait_until(lambda: backend.button_is_down(Button.LEFT))
+        assert wait_until(
+            lambda: h.controller.latest_snapshot().gesture is Gesture.LEFT_CLICK
+        )
+
+        # Mover la mano con la pinza activa se convierte en arrastre.
+        h.detector.current = pinched.moved(dx=0.2).observation()
+        assert wait_until(lambda: h.controller.latest_snapshot().dragging)
+        assert h.snapshot_gesture(Gesture.DRAG)
+        assert backend.button_is_down(Button.LEFT)
+        drag_x = backend.cursor_position()[0]
+
+        # Soltar la pinza suelta el botón.
+        h.detector.current = point.with_pinch(0.8).observation()
+        assert wait_until(lambda: not backend.button_is_down(Button.LEFT))
+        assert wait_until(lambda: not h.controller.latest_snapshot().dragging)
+        assert backend.cursor_position()[0] != drag_x
+    finally:
+        h.controller.stop()
+
+
+def test_controller_hand_loss_releases_button(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    point = SyntheticHand(pose="point")
+    h.detector.current = point.observation()
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        backend = h.backends[0]
+        h.detector.current = point.with_pinch(0.1).observation()
+        assert wait_until(lambda: backend.button_is_down(Button.LEFT))
+
+        h.detector.current = None
+        assert wait_until(lambda: not backend.button_is_down(Button.LEFT))
+        assert wait_until(lambda: h.controller.latest_snapshot().gesture is Gesture.NO_HAND)
+        assert wait_until(lambda: not h.controller.latest_snapshot().hand_present)
+    finally:
+        h.controller.stop()
+
+
+# ------------------------------------------------------- control real y pausa
+def test_controller_switches_to_real_backend_and_hotkey_pauses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    point = SyntheticHand(pose="point")
+    h.detector.current = point.observation()
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        sim_backend = h.backends[0]
+        assert h.controller.latest_snapshot().simulated is True
+
+        h.controller.set_simulated(False)
+        assert wait_until(lambda: h.controller.latest_snapshot().simulated is False)
+        assert wait_until(lambda: h.controller.latest_snapshot().mode == "live")
+        real_backend = h.backends[1]
+        assert real_backend.simulated is False
+        assert real_backend.name == "real-fake"
+        # El backend anterior se libera y deja de recibir movimiento.
+        assert not sim_backend.button_is_down(Button.LEFT)
+        old_moves = sim_backend.move_count
+        time.sleep(0.1)
+        assert sim_backend.move_count == old_moves
+
+        # Tras cambiar de backend, una nueva pinza pulsa el botón en el backend real.
+        h.detector.current = point.with_pinch(0.1).observation()
+        assert wait_until(lambda: real_backend.button_is_down(Button.LEFT))
+
+        # El atajo de emergencia libera los botones al instante y pausa.
+        h.controller._on_hotkey()
+        assert not real_backend.button_is_down(Button.LEFT)
+        assert wait_until(lambda: h.controller.latest_snapshot().paused is True)
+        assert h.controller.latest_snapshot().mode == "paused"
+
+        # Mientras siga en pinza, reanudar no vuelve a pulsar por sorpresa.
+        h.controller._on_hotkey()
+        assert wait_until(lambda: h.controller.latest_snapshot().paused is False)
+        time.sleep(0.15)
+        assert not real_backend.button_is_down(Button.LEFT)
+
+        # Al abrir y volver a pinzar, el clic funciona de nuevo.
+        h.detector.current = point.with_pinch(0.8).observation()
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.NEUTRAL))
+        time.sleep(0.1)
+        h.detector.current = point.with_pinch(0.1).observation()
+        assert wait_until(lambda: real_backend.button_is_down(Button.LEFT))
+
+        # Volver a simulación crea un backend simulado nuevo y libera el real.
+        h.detector.current = point.with_pinch(0.8).observation()
+        assert wait_until(lambda: not real_backend.button_is_down(Button.LEFT))
+        h.controller.set_simulated(True)
+        assert wait_until(lambda: h.controller.latest_snapshot().simulated is True)
+        assert h.backends[2].simulated is True
+        assert h.backends[2].name == "simulation"
+    finally:
+        h.controller.stop()
+
+
+def test_controller_keeps_simulation_when_real_backend_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path, real_backend_error="backend real no disponible")
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.controller.latest_snapshot().running)
+        h.controller.set_simulated(False)
+        assert wait_until(
+            lambda: "backend real no disponible" in (h.controller.latest_snapshot().error or "")
+        )
+        snap = h.controller.latest_snapshot()
+        assert snap.simulated is True
+        assert snap.running is True
+        assert snap.mode == "simulation"
+        assert len(h.backends) == 1
+    finally:
+        h.controller.stop()
+
+
+def test_controller_toggle_pause_and_explicit_pause_resume(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    point = SyntheticHand(pose="point")
+    h.detector.current = point.observation()
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        backend = h.backends[0]
+
+        h.controller.set_paused(True)
+        assert wait_until(lambda: h.controller.latest_snapshot().paused)
+        assert h.controller.latest_snapshot().mode == "paused"
+        time.sleep(0.2)  # deja que la interpolaci?n alcance su objetivo
+        moves = backend.move_count
+        time.sleep(0.15)
+        assert backend.move_count == moves  # en pausa no se mueve el cursor
+
+        # set_paused(True) repetido no alterna el estado.
+        h.controller.set_paused(True)
+        time.sleep(0.08)
+        assert h.controller.latest_snapshot().paused is True
+
+        h.controller.set_paused(False)
+        assert wait_until(lambda: not h.controller.latest_snapshot().paused)
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+
+        h.controller.toggle_pause()
+        assert wait_until(lambda: h.controller.latest_snapshot().paused is True)
+        h.controller.toggle_pause()
+        assert wait_until(lambda: h.controller.latest_snapshot().paused is False)
+    finally:
+        h.controller.stop()
+
+
+# ------------------------------------------------------------- calibración
+def test_controller_calibration_pauses_and_exposes_probe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    point = SyntheticHand(pose="point")
+    h.detector.current = point.observation()
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        backend = h.backends[0]
+        assert wait_until(lambda: backend.move_count > 0)
+
+        h.controller.set_calibration_mode(True)
+        assert wait_until(lambda: h.controller.latest_snapshot().paused)
+        assert wait_until(lambda: h.controller.get_probe().hand_present)
+        probe = h.controller.get_probe()
+        assert probe.pointing is True
+        assert probe.index_tip is not None
+        assert probe.index_tip == pytest.approx(point.index_tip, abs=0.01)
+
+        time.sleep(0.12)
+        moves = backend.move_count
+        time.sleep(0.15)
+        assert backend.move_count == moves  # calibrar no mueve el cursor
+
+        # Aunque aparezca la palma, la calibración no se reanuda sola.
+        h.detector.current = SyntheticHand(pose="palm").observation()
+        time.sleep(0.2)
+        assert h.controller.latest_snapshot().paused is True
+        assert wait_until(lambda: not h.controller.get_probe().pointing)
+        assert h.controller.get_probe().hand_present is True
+
+        # Al salir se reanuda porque antes de calibrar no estaba en pausa.
+        h.detector.current = point.observation()
+        h.controller.set_calibration_mode(False)
+        assert wait_until(lambda: not h.controller.latest_snapshot().paused)
+        assert wait_until(lambda: h.controller.get_probe().pointing)
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+    finally:
+        h.controller.stop()
+
+
+def test_controller_calibration_respects_previous_manual_pause(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    h.detector.current = SyntheticHand(pose="point").observation()
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        h.controller.set_paused(True)
+        assert wait_until(lambda: h.controller.latest_snapshot().paused)
+
+        h.controller.set_calibration_mode(True)
+        time.sleep(0.15)
+        assert h.controller.latest_snapshot().paused is True
+        h.controller.set_calibration_mode(False)
+        time.sleep(0.2)
+        # Seguía en pausa manual: al salir de calibrar no debe reanudarse.
+        assert h.controller.latest_snapshot().paused is True
+    finally:
+        h.controller.stop()
+
+
+# ---------------------------------------------------------------------- errores
+def test_controller_reports_camera_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    h = make_harness(monkeypatch, tmp_path, camera_error="No se pudo abrir la cámara 0")
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.controller.latest_snapshot().mode == "error")
+        snap = h.controller.latest_snapshot()
+        assert snap.running is False
+        assert snap.loading is False
+        assert snap.error is not None and "cámara" in snap.error
+        assert h.cameras[0].closed is True
+    finally:
+        h.controller.stop()
+
+
+def test_controller_survives_detector_failures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    h.detector.current = SyntheticHand(pose="point").observation()
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        h.detector.fail_with = "Fallo simulado del detector"
+        assert wait_until(
+            lambda: "Fallo simulado del detector" in (h.controller.latest_snapshot().error or "")
+        )
+        snap = h.controller.latest_snapshot()
+        # Un fallo puntual no detiene la cámara; se sigue informando del error.
+        assert snap.running is True
+        assert snap.hand_present is False
+        h.detector.fail_with = None
+        assert wait_until(lambda: h.controller.latest_snapshot().error is None)
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+    finally:
+        h.controller.stop()
+
+
+# ------------------------------------------------------------ ajustes en vivo
+def test_controller_settings_are_applied_and_persisted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    h.controller.set_smoothing(77)
+    h.controller.set_scroll_gain(24.0)
+    h.controller.set_active_region((0.2, 0.2, 0.8, 0.8))
+    h.controller.set_show_hud(False)
+
+    saved = load_config(h.controller.config_file)
+    assert saved.pointer.smoothing == 77
+    assert saved.pointer.active_region == (0.2, 0.2, 0.8, 0.8)
+    assert saved.gesture.scroll_gain == 24.0
+    assert saved.show_hud is False
+    assert saved.start_in_simulation is True
+
+    h.controller.reset_pointer_settings()
+    saved = load_config(h.controller.config_file)
+    assert saved.pointer.smoothing == 50
+    assert saved.pointer.active_region == (0.18, 0.14, 0.82, 0.78)
+    assert saved.gesture.scroll_gain == 18.0
+    assert saved.show_hud is False
+
+
+def test_controller_applies_settings_live(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    point = SyntheticHand(pose="point")
+    h.detector.current = point.observation()
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        backend = h.backends[0]
+
+        # Con suavizado cero y zona activa casi completa, el cursor llega rápido a su destino.
+        h.controller.set_smoothing(0)
+        h.controller.set_active_region((0.02, 0.02, 0.98, 0.98))
+        tip_x, tip_y = point.index_tip
+        nx = (tip_x - 0.02) / (0.98 - 0.02)
+        ny = (tip_y - 0.02) / (0.98 - 0.02)
+        expected = (round(nx * 999), round(ny * 499))
+        assert wait_until(lambda: backend.cursor_position() == expected, timeout=6.0)
+        snap = h.controller.latest_snapshot()
+        assert wait_until(lambda: h.controller.latest_snapshot().active_region == (0.02, 0.02, 0.98, 0.98))
+        assert snap.running is True
+    finally:
+        h.controller.stop()
+
+
+def test_controller_restart_recreates_camera(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.controller.latest_snapshot().running)
+        assert len(h.cameras) == 1
+        h.controller.restart()
+        assert wait_until(lambda: len(h.cameras) == 2)
+        assert wait_until(lambda: h.controller.latest_snapshot().running)
+        assert h.cameras[0].closed is True
+    finally:
+        h.controller.stop()
+
+
+def test_controller_config_property_returns_copy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    config = h.controller.config
+    config.pointer.smoothing = 3
+    config.show_hud = False
+    assert h.controller.config.pointer.smoothing != 3
+    assert h.controller.config.show_hud is True
+    assert h.controller.config_file == tmp_path / "config.json"
+
+
+def test_snapshot_modes() -> None:
+    assert RuntimeSnapshot(loading=True).mode == "loading"
+    assert RuntimeSnapshot(running=True, loading=False, simulated=True).mode == "simulation"
+    assert RuntimeSnapshot(running=True, loading=False, simulated=False).mode == "live"
+    assert RuntimeSnapshot(running=True, loading=False, paused=True).mode == "paused"
+    assert RuntimeSnapshot(running=False, loading=False).mode == "stopped"
+    assert RuntimeSnapshot(running=False, loading=False, error="x").mode == "error"
+    # Un error transitorio con la cámara en marcha no cambia el modo.
+    assert RuntimeSnapshot(running=True, loading=False, simulated=True, error="x").mode == "simulation"
