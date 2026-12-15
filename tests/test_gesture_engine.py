@@ -2,17 +2,24 @@ from __future__ import annotations
 
 import pytest
 
-from aeropointer.core.gesture_engine import GestureEngine, GestureSettings
+from aeropointer.core.gesture_engine import (
+    ActionBindings,
+    GestureEngine,
+    GestureSettings,
+    rebind_actions,
+)
 from aeropointer.core.types import (
     Button,
     ButtonDown,
     ButtonUp,
     Click,
+    DragMode,
     Gesture,
     HandObservation,
     HoldAction,
     MoveTo,
     Scroll,
+    Trigger,
 )
 from tests.conftest import SyntheticHand
 
@@ -386,3 +393,401 @@ def test_set_settings_updates_thresholds() -> None:
     result = engine.process(obs(pinched), 0.2)
     assert not any(isinstance(c, (ButtonDown, ButtonUp, Click)) for c in result.commands)
     assert engine.settings.pinch_enter == 0.05
+
+
+# ---------------------------------------------------------------- enlaces de acciones
+def test_action_bindings_sanitized_rules() -> None:
+    defaults = ActionBindings().sanitized()
+    assert defaults.left_click is Trigger.PINCH
+    assert defaults.right_click is Trigger.TWO_FINGER_TAP
+    assert defaults.drag is DragMode.PINCH
+
+    # Clic izquierdo con pinza: arrastrar siempre con pinza.
+    forced = ActionBindings(
+        left_click=Trigger.PINCH,
+        right_click=Trigger.VERTICAL_TAP,
+        drag=DragMode.NONE,
+    ).sanitized()
+    assert forced.drag is DragMode.PINCH
+
+    # Clic izquierdo con toque: arrastrar con pinza no es válido.
+    tap = ActionBindings(
+        left_click=Trigger.VERTICAL_TAP,
+        right_click=Trigger.TWO_FINGER_TAP,
+        drag=DragMode.PINCH,
+    ).sanitized()
+    assert tap.drag is DragMode.INDEX_HOLD
+
+    # Triggers duplicados se separan.
+    dup = ActionBindings(
+        left_click=Trigger.INDEX_TAP,
+        right_click=Trigger.INDEX_TAP,
+        drag=DragMode.NONE,
+    ).sanitized()
+    assert dup.left_click is Trigger.INDEX_TAP
+    assert dup.right_click is Trigger.TWO_FINGER_TAP
+    dup_two = ActionBindings(
+        left_click=Trigger.TWO_FINGER_TAP,
+        right_click=Trigger.TWO_FINGER_TAP,
+        drag=DragMode.NONE,
+    ).sanitized()
+    assert dup_two.right_click is Trigger.PINCH
+
+
+def test_rebind_actions_swaps_conflicting_triggers() -> None:
+    current = ActionBindings()  # izquierdo pinza, derecho dos dedos, arrastre pinza
+    # El izquierdo pasa a dos dedos: el derecho recibe la pinza anterior.
+    changed = rebind_actions(current, left_click=Trigger.TWO_FINGER_TAP)
+    assert changed.left_click is Trigger.TWO_FINGER_TAP
+    assert changed.right_click is Trigger.PINCH
+    assert changed.drag is DragMode.INDEX_HOLD
+
+    # El derecho cambia al disparador que tenía el izquierdo: se intercambian.
+    current2 = ActionBindings(
+        left_click=Trigger.VERTICAL_TAP,
+        right_click=Trigger.TWO_FINGER_TAP,
+        drag=DragMode.INDEX_HOLD,
+    )
+    changed2 = rebind_actions(current2, right_click=Trigger.VERTICAL_TAP)
+    assert changed2.left_click is Trigger.TWO_FINGER_TAP
+    assert changed2.right_click is Trigger.VERTICAL_TAP
+    assert changed2.drag is DragMode.INDEX_HOLD
+
+    # Cambiar el arrastre no toca los clics.
+    changed3 = rebind_actions(current2, drag=DragMode.NONE)
+    assert changed3.left_click is Trigger.VERTICAL_TAP
+    assert changed3.right_click is Trigger.TWO_FINGER_TAP
+    assert changed3.drag is DragMode.NONE
+
+
+def test_pinch_can_be_bound_to_right_click_and_two_fingers_to_left() -> None:
+    actions = ActionBindings(
+        left_click=Trigger.TWO_FINGER_TAP,
+        right_click=Trigger.PINCH,
+        drag=DragMode.NONE,
+    )
+    engine = GestureEngine(actions=actions)
+    point = SyntheticHand(pose="point")
+    two = SyntheticHand(pose="two")
+    fist = SyntheticHand(pose="fist")
+
+    engine.process(obs(point), 0.0)
+    engine.process(obs(two), 0.05)
+    engine.process(obs(two), 0.15)
+    engine.process(obs(fist), 0.20)
+    result = engine.process(obs(two), 0.26)
+    assert result.commands == (Click(Button.LEFT),)
+    assert result.gesture is Gesture.LEFT_CLICK
+
+    # La pinza ahora hace clic derecho (pulsar y soltar con el botón derecho).
+    open_hand = point.with_pinch(0.8)
+    pinched = point.with_pinch(0.1)
+    engine.process(obs(open_hand), 0.50)
+    engine.process(obs(pinched), 0.55)
+    result = engine.process(obs(pinched), 0.60)
+    assert result.commands == (ButtonDown(Button.RIGHT),)
+    assert result.gesture is Gesture.RIGHT_CLICK
+    result = engine.process(obs(open_hand), 0.65)
+    assert result.commands == (ButtonUp(Button.RIGHT),)
+
+
+def test_set_actions_cancels_current_gesture_and_suppresses_open_pinch() -> None:
+    engine = GestureEngine()
+    point = SyntheticHand(pose="point")
+    pinched = point.with_pinch(0.1)
+    engine.process(obs(point), 0.0)
+    engine.process(obs(pinched), 0.10)
+    assert engine.process(obs(pinched), 0.15).commands == (ButtonDown(Button.LEFT),)
+
+    new_actions = ActionBindings(
+        left_click=Trigger.VERTICAL_TAP,
+        right_click=Trigger.TWO_FINGER_TAP,
+        drag=DragMode.NONE,
+    )
+    engine.set_actions(new_actions)
+    assert engine.actions == new_actions.sanitized()
+
+    # La mano sigue en pinza: al reanudar no debe pulsarse nada por sorpresa.
+    engine.process(obs(pinched), 0.20)
+    result = engine.process(obs(pinched), 0.25)
+    assert not any(isinstance(c, (ButtonDown, ButtonUp, Click)) for c in result.commands)
+
+    # Al abrir y volver a pinzar, la pinza ya no está asignada a ninguna acción.
+    engine.process(obs(point.with_pinch(0.8)), 0.30)
+    engine.process(obs(pinched), 0.35)
+    result = engine.process(obs(pinched), 0.45)
+    assert not any(isinstance(c, (ButtonDown, ButtonUp, Click)) for c in result.commands)
+
+
+# ---------------------------------------------------------------- toque vertical
+def _vertical_bindings() -> ActionBindings:
+    return ActionBindings(
+        left_click=Trigger.VERTICAL_TAP,
+        right_click=Trigger.TWO_FINGER_TAP,
+        drag=DragMode.NONE,
+    )
+
+
+def test_vertical_tap_clicks_at_anchor_without_moving_cursor() -> None:
+    engine = GestureEngine(actions=_vertical_bindings())
+    point = SyntheticHand(pose="point")
+    down = point.moved(dy=0.07)
+
+    engine.process(obs(point), 0.0)
+    assert engine.process(obs(point), 0.05).gesture is Gesture.MOVE
+    result = engine.process(obs(down), 0.10)
+    assert result.commands == ()  # el puntero se congela durante la bajada
+    assert result.gesture is Gesture.MOVE
+    assert engine.process(obs(down), 0.14).commands == ()
+
+    result = engine.process(obs(point), 0.18)
+    assert result.commands == (MoveTo(*point.index_tip), Click(Button.LEFT))
+    assert result.gesture is Gesture.LEFT_CLICK
+
+    # Doble toque = doble clic (tras el tiempo de enfriamiento).
+    engine.process(obs(point), 0.40)
+    engine.process(obs(down), 0.42)
+    result = engine.process(obs(point), 0.48)
+    assert result.commands == (MoveTo(*point.index_tip), Click(Button.LEFT))
+
+
+def test_vertical_tap_is_ignored_when_not_bound() -> None:
+    engine = GestureEngine()
+    point = SyntheticHand(pose="point")
+    down = point.moved(dy=0.09)
+    engine.process(obs(point), 0.0)
+    engine.process(obs(point), 0.05)
+    for t in (0.10, 0.14, 0.18):
+        result = engine.process(obs(down), t)
+        assert not any(isinstance(c, Click) for c in result.commands)
+    result = engine.process(obs(point), 0.22)
+    assert not any(isinstance(c, Click) for c in result.commands)
+    assert result.gesture is Gesture.MOVE
+
+
+def test_slow_downward_movement_is_not_a_vertical_tap() -> None:
+    engine = GestureEngine(actions=_vertical_bindings())
+    point = SyntheticHand(pose="point")
+    engine.process(obs(point), 0.0)
+    for i in range(1, 45):
+        t = i * 0.025
+        result = engine.process(obs(point.moved(dy=min(i * 0.01, 0.30))), t)
+        assert not any(isinstance(c, Click) for c in result.commands)
+
+
+def test_small_dip_does_not_trigger_vertical_tap() -> None:
+    engine = GestureEngine(actions=_vertical_bindings())
+    point = SyntheticHand(pose="point")
+    dip = point.moved(dy=0.02)
+    engine.process(obs(point), 0.0)
+    engine.process(obs(point), 0.05)
+    engine.process(obs(dip), 0.10)
+    result = engine.process(obs(point), 0.14)
+    assert not any(isinstance(c, Click) for c in result.commands)
+
+
+def test_vertical_tap_can_be_bound_to_right_click() -> None:
+    actions = ActionBindings(
+        left_click=Trigger.PINCH,
+        right_click=Trigger.VERTICAL_TAP,
+        drag=DragMode.PINCH,
+    )
+    engine = GestureEngine(actions=actions)
+    point = SyntheticHand(pose="point")
+    down = point.moved(dy=0.07)
+    engine.process(obs(point), 0.0)
+    engine.process(obs(point), 0.05)
+    engine.process(obs(down), 0.10)
+    result = engine.process(obs(point), 0.16)
+    assert result.commands == (MoveTo(*point.index_tip), Click(Button.RIGHT))
+    assert result.gesture is Gesture.RIGHT_CLICK
+
+
+# ---------------------------------------------------------- toque de índice
+def _index_tap_bindings() -> ActionBindings:
+    return ActionBindings(
+        left_click=Trigger.INDEX_TAP,
+        right_click=Trigger.TWO_FINGER_TAP,
+        drag=DragMode.NONE,
+    )
+
+
+def test_index_tap_clicks_at_previous_point_and_uses_cooldown() -> None:
+    engine = GestureEngine(actions=_index_tap_bindings())
+    point = SyntheticHand(pose="point")
+    fist = SyntheticHand(pose="fist")
+
+    engine.process(obs(point), 0.0)
+    engine.process(obs(point), 0.05)
+    result = engine.process(obs(fist), 0.10)
+    assert not any(isinstance(c, (ButtonDown, ButtonUp, Click)) for c in result.commands)
+    assert result.hold_action is None
+    # Mantener plegado un momento corto sigue sin mostrar la barra de pausa.
+    short = engine.process(obs(fist), 0.20)
+    assert short.hold_action is None
+
+    result = engine.process(obs(point), 0.22)
+    assert result.commands == (MoveTo(*point.index_tip), Click(Button.LEFT))
+    assert result.gesture is Gesture.LEFT_CLICK
+
+    # Un nuevo pliegue dentro del tiempo de enfriamiento se ignora.
+    engine.process(obs(fist), 0.30)
+    result = engine.process(obs(point), 0.32)
+    assert not any(isinstance(c, Click) for c in result.commands)
+
+    # Pasado el enfriamiento vuelve a funcionar.
+    engine.process(obs(point), 0.40)
+    engine.process(obs(fist), 0.50)
+    result = engine.process(obs(point), 0.62)
+    assert result.commands == (MoveTo(*point.index_tip), Click(Button.LEFT))
+
+
+def test_index_tap_hides_pause_bar_until_tap_window_ends() -> None:
+    engine = GestureEngine(actions=_index_tap_bindings())
+    point = SyntheticHand(pose="point")
+    fist = SyntheticHand(pose="fist")
+    engine.process(obs(point), 0.0)
+    engine.process(obs(fist), 0.10)
+
+    early = engine.process(obs(fist), 0.30)  # 200 ms plegado < 320 ms de ventana
+    assert early.hold_action is None
+    assert early.gesture is Gesture.NEUTRAL
+
+    mid = engine.process(obs(fist), 0.45)  # 350 ms: ya asoma la barra de pausa
+    assert mid.hold_action is HoldAction.PAUSE
+    assert mid.hold_progress == pytest.approx((0.35 - 0.32) / (0.6 - 0.32), abs=1e-6)
+    assert mid.paused is False
+
+    result = engine.process(obs(fist), 0.75)  # 650 ms >= 600 ms
+    assert result.gesture is Gesture.PAUSED
+    assert result.paused is True
+
+
+def test_index_hold_pauses_and_does_not_click_on_fold() -> None:
+    engine = GestureEngine(actions=_index_tap_bindings())
+    point = SyntheticHand(pose="point")
+    fist = SyntheticHand(pose="fist")
+    engine.process(obs(point), 0.0)
+    engine.process(obs(fist), 0.10)
+    for t in (0.20, 0.40, 0.60):
+        result = engine.process(obs(fist), t)
+        assert not any(isinstance(c, Click) for c in result.commands)
+    result = engine.process(obs(fist), 0.75)
+    assert result.paused is True
+    assert result.gesture is Gesture.PAUSED
+
+
+def test_index_tap_does_not_fire_on_entry_or_resume() -> None:
+    engine = GestureEngine(actions=_index_tap_bindings())
+    fist = SyntheticHand(pose="fist")
+    # La mano entra ya con el índice plegado: nunca debe hacer clic.
+    for i in range(10):
+        result = engine.process(obs(fist), i * 0.05)
+        assert not any(isinstance(c, Click) for c in result.commands)
+
+    # Pausar y reanudar con el dedo plegado tampoco dispara un clic.
+    point = SyntheticHand(pose="point")
+    engine2 = GestureEngine(actions=_index_tap_bindings())
+    engine2.process(obs(point), 0.0)
+    engine2.process(obs(point), 0.05)
+    engine2.process(obs(fist), 0.10)
+    engine2.force_pause(0.15)
+    engine2.force_resume(0.20)
+    result = engine2.process(obs(fist), 0.25)
+    assert not any(isinstance(c, Click) for c in result.commands)
+    result = engine2.process(obs(fist), 0.30)
+    assert not any(isinstance(c, Click) for c in result.commands)
+    # Al volver a apuntar y plegar de nuevo, el toque sí funciona.
+    engine2.process(obs(point), 0.35)
+    engine2.process(obs(fist), 0.42)
+    result = engine2.process(obs(point), 0.56)
+    assert result.commands == (MoveTo(*point.index_tip), Click(Button.LEFT))
+
+
+def test_index_tap_can_be_bound_to_right_click() -> None:
+    actions = ActionBindings(
+        left_click=Trigger.PINCH,
+        right_click=Trigger.INDEX_TAP,
+        drag=DragMode.PINCH,
+    )
+    engine = GestureEngine(actions=actions)
+    point = SyntheticHand(pose="point")
+    fist = SyntheticHand(pose="fist")
+    engine.process(obs(point), 0.0)
+    engine.process(obs(fist), 0.10)
+    result = engine.process(obs(point), 0.22)
+    assert result.commands == (MoveTo(*point.index_tip), Click(Button.RIGHT))
+    assert result.gesture is Gesture.RIGHT_CLICK
+
+
+# ---------------------------------------------------- arrastre con índice plegado
+def _index_drag_bindings() -> ActionBindings:
+    return ActionBindings(
+        left_click=Trigger.VERTICAL_TAP,
+        right_click=Trigger.TWO_FINGER_TAP,
+        drag=DragMode.INDEX_HOLD,
+    )
+
+
+def test_index_hold_drag_presses_moves_and_releases() -> None:
+    engine = GestureEngine(actions=_index_drag_bindings())
+    point = SyntheticHand(pose="point")
+    fist = SyntheticHand(pose="fist")
+    engine.process(obs(point), 0.0)
+    engine.process(obs(point), 0.02)
+    engine.process(obs(fist), 0.05)
+
+    moved_small = fist.moved(dx=0.01)
+    result = engine.process(obs(moved_small), 0.08)
+    assert not any(isinstance(c, (ButtonDown, Click)) for c in result.commands)
+
+    moved = fist.moved(dx=0.05)
+    result = engine.process(obs(moved), 0.12)
+    assert result.commands == (MoveTo(*point.index_tip), ButtonDown(Button.LEFT))
+    assert result.gesture is Gesture.DRAG
+    assert result.dragging is True
+
+    further = fist.moved(dx=0.08)
+    result = engine.process(obs(further), 0.16)
+    assert result.commands == (MoveTo(point.index_tip[0] + 0.08, point.index_tip[1]),)
+    assert result.gesture is Gesture.DRAG
+
+    extend = point.moved(dx=0.08)
+    result = engine.process(obs(extend), 0.20)
+    assert result.commands == (ButtonUp(Button.LEFT), MoveTo(*extend.index_tip))
+    assert result.gesture is Gesture.NEUTRAL
+    assert result.dragging is False
+
+
+def test_index_hold_drag_releases_on_hand_loss_and_pause() -> None:
+    engine = GestureEngine(actions=_index_drag_bindings())
+    point = SyntheticHand(pose="point")
+    fist = SyntheticHand(pose="fist")
+    engine.process(obs(point), 0.0)
+    engine.process(obs(point), 0.02)
+    engine.process(obs(fist), 0.05)
+    moved = fist.moved(dx=0.06)
+    result = engine.process(obs(moved), 0.10)
+    assert ButtonDown(Button.LEFT) in result.commands
+
+    result = engine.process(None, 0.14)
+    assert result.commands == (ButtonUp(Button.LEFT),)
+    assert result.gesture is Gesture.NO_HAND
+
+    # Repetir y pausar con el atajo/emergencia también debe soltar el botón.
+    engine.process(obs(point), 0.30)
+    engine.process(obs(point), 0.32)
+    engine.process(obs(fist), 0.35)
+    result = engine.process(obs(moved), 0.40)
+    assert ButtonDown(Button.LEFT) in result.commands
+    assert engine.force_pause(0.42) == (ButtonUp(Button.LEFT),)
+
+
+def test_index_fold_without_drag_never_presses_button() -> None:
+    engine = GestureEngine(actions=_index_tap_bindings())
+    point = SyntheticHand(pose="point")
+    fist = SyntheticHand(pose="fist")
+    engine.process(obs(point), 0.0)
+    engine.process(obs(fist), 0.05)
+    result = engine.process(obs(fist.moved(dx=0.10)), 0.10)
+    assert not any(isinstance(c, (ButtonDown, Click)) for c in result.commands)

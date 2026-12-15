@@ -8,17 +8,19 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QEvent, QObject, QPointF, Qt, Signal
+from PySide6.QtGui import QImage, QMouseEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from aeropointer.config import AppConfig
-from aeropointer.core.types import Gesture, HoldAction
+from aeropointer.core.types import DragMode, Gesture, HoldAction, Trigger
 from aeropointer.runtime.controller import CalibrationProbe, RuntimeController, RuntimeSnapshot
 from aeropointer.ui import calibration as calibration_module
 from aeropointer.ui.calibration import CalibrationDialog
 from aeropointer.ui.hud import HUD
 from aeropointer.ui.main_window import MainWindow, RuntimeBridge
 from aeropointer.ui.theme import apply_theme, make_app_icon, make_app_pixmap
+from aeropointer.ui.zone_editor import ZoneCanvas, ZoneEditorDialog
 
 
 @pytest.fixture(scope="module")
@@ -97,9 +99,16 @@ def test_main_window_builds_and_reacts_to_snapshots(
         assert window._hud.isVisible() is True
         assert window.smoothing_slider.value() == 60
         assert window.smoothing_value.text() == "60"
+        assert window.stabilization_slider.value() == 35
+        assert window.stabilization_value.text() == "35"
         assert window.scroll_slider.value() == 22
         assert window.scroll_value.text() == "22"
         assert "18" in window.region_label.text() and "82" in window.region_label.text()
+        assert window.left_action_combo.currentData() == Trigger.PINCH.value
+        assert window.right_action_combo.currentData() == Trigger.TWO_FINGER_TAP.value
+        assert window.drag_action_combo.currentData() == DragMode.PINCH.value
+        assert window.drag_action_combo.isEnabled() is False
+        assert len(window._guide_rows) == 6
 
         loading = RuntimeSnapshot(
             running=False, loading=True, notice="Abriendo la cámara…", simulated=True
@@ -132,6 +141,7 @@ def test_main_window_builds_and_reacts_to_snapshots(
         assert window.inference_tile._value.text() == "8.5 ms"
         assert window.output_tile._value.text() == "Mouse real"
         assert window.hold_box.isHidden()
+        assert window.fps_warning.isHidden()
         assert "20" in window.region_label.text()
         assert window._hud.mode_pill.text() == "En vivo"
         assert window._hud.gesture_title.text() == "Mover puntero"
@@ -204,9 +214,18 @@ def test_main_window_sliders_commit_to_config(
 
         window._on_reset_clicked()
         assert window.smoothing_slider.value() == 50
+        assert window.stabilization_slider.value() == 35
+        assert window.stabilization_value.text() == "35"
         assert window.scroll_slider.value() == 18
         assert window.scroll_value.text() == "18"
         assert "18" in window.region_label.text()
+
+        window.stabilization_slider.setValue(70)
+        assert window.stabilization_value.text() == "70"
+        window._commit_stabilization()
+        assert controller.config.pointer.stabilization == 70
+        window._on_reset_clicked()
+        assert window.stabilization_slider.value() == 35
 
         window._apply_hud_visibility(False)
         assert window._hud.isVisible() is False
@@ -297,6 +316,97 @@ def test_real_toggle_requires_confirmation_and_requests_correct_mode(
         assert window.real_toggle.isChecked() is False
         assert window.real_toggle.isEnabled() is True
         assert "simulación" in window.real_hint.text().lower()
+    finally:
+        window.shutdown()
+        window._hud.close()
+
+
+def test_main_window_actions_combos_update_config_and_guide(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    config = AppConfig()
+    controller = RuntimeController(config, config_file=tmp_path / "config.json")
+    bridge = RuntimeBridge()
+    window = MainWindow(controller, bridge, config)
+    try:
+        # Cambiar el clic izquierdo a toque vertical habilita el arrastre con
+        # índice plegado o ninguno (sin opción de pinza).
+        window.left_action_combo.setCurrentIndex(
+            window.left_action_combo.findData(Trigger.VERTICAL_TAP.value)
+        )
+        qapp.processEvents()
+        actions = controller.config.actions
+        assert actions.left_click is Trigger.VERTICAL_TAP
+        assert actions.right_click is Trigger.TWO_FINGER_TAP
+        assert window.drag_action_combo.isEnabled() is True
+        assert window.drag_action_combo.currentData() == DragMode.INDEX_HOLD.value
+        assert window.drag_action_combo.findData(DragMode.PINCH.value) == -1
+        assert window.guide_layout.count() == 6
+        assert "baja y sube" in window._guide_rows[1].hint_label.text().lower()
+
+        # Cambiar el arrastre a ninguno elimina la fila de arrastre de la guía.
+        window.drag_action_combo.setCurrentIndex(
+            window.drag_action_combo.findData(DragMode.NONE.value)
+        )
+        qapp.processEvents()
+        assert controller.config.actions.drag is DragMode.NONE
+        assert window.guide_layout.count() == 5
+
+        # Elegir un disparador que ya usa el clic derecho los intercambia.
+        window.left_action_combo.setCurrentIndex(
+            window.left_action_combo.findData(Trigger.TWO_FINGER_TAP.value)
+        )
+        qapp.processEvents()
+        actions = controller.config.actions
+        assert actions.left_click is Trigger.TWO_FINGER_TAP
+        assert actions.right_click is Trigger.VERTICAL_TAP
+        assert window.right_action_combo.currentData() == Trigger.VERTICAL_TAP.value
+
+        # Volver al clic izquierdo con pinza fuerza el arrastre con pinza.
+        window.left_action_combo.setCurrentIndex(
+            window.left_action_combo.findData(Trigger.PINCH.value)
+        )
+        qapp.processEvents()
+        actions = controller.config.actions
+        assert actions.left_click is Trigger.PINCH
+        assert actions.drag is DragMode.PINCH
+        assert window.drag_action_combo.isEnabled() is False
+        assert window.drag_action_combo.currentData() == DragMode.PINCH.value
+        assert controller.config.actions == actions
+
+        # Cambiar solo el clic derecho no rompe la unicidad de disparadores.
+        window.right_action_combo.setCurrentIndex(
+            window.right_action_combo.findData(Trigger.INDEX_TAP.value)
+        )
+        qapp.processEvents()
+        assert controller.config.actions.right_click is Trigger.INDEX_TAP
+    finally:
+        window.shutdown()
+        window._hud.close()
+
+
+def test_main_window_fps_warning_and_zone_editor_button(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    config = AppConfig()
+    controller = RuntimeController(config, config_file=tmp_path / "config.json")
+    bridge = RuntimeBridge()
+    window = MainWindow(controller, bridge, config)
+    try:
+        live = RuntimeSnapshot(running=True, loading=False, simulated=True, fps=10.0)
+        window.on_snapshot(live)
+        qapp.processEvents()
+        assert not window.fps_warning.isHidden()
+        assert "10 FPS" in window.fps_warning.text()
+        assert window.edit_zone_button.isEnabled() is True
+
+        window.on_snapshot(replace(live, fps=30.0))
+        qapp.processEvents()
+        assert window.fps_warning.isHidden()
+
+        window.on_snapshot(RuntimeSnapshot(running=False, loading=False))
+        qapp.processEvents()
+        assert window.edit_zone_button.isEnabled() is False
     finally:
         window.shutdown()
         window._hud.close()
@@ -411,7 +521,7 @@ def test_calibration_dialog_rejects_tiny_region(
 ) -> None:
     dialog, probe_box, clock, _ = _make_dialog(monkeypatch, tmp_path)
     try:
-        corners = [(0.35, 0.35), (0.55, 0.35), (0.55, 0.55), (0.35, 0.55)]
+        corners = [(0.48, 0.48), (0.52, 0.48), (0.52, 0.52), (0.48, 0.52)]
         _drive_calibration(dialog, probe_box, clock, corners)
         assert dialog._region is None
         assert dialog.region is None
@@ -425,5 +535,235 @@ def test_calibration_dialog_rejects_tiny_region(
         assert dialog._rows[0]._state == "active"
         assert dialog._samples == []
         assert dialog._region is None
+    finally:
+        dialog.close()
+
+
+# --------------------------------------------------------------- editor de zona
+def _mouse_event(
+    event_type: QEvent.Type,
+    pos: QPointF,
+    *,
+    button: Qt.MouseButton = Qt.MouseButton.LeftButton,
+    buttons: Qt.MouseButton = Qt.MouseButton.LeftButton,
+) -> QMouseEvent:
+    return QMouseEvent(
+        event_type,
+        pos,
+        pos,
+        button,
+        buttons,
+        Qt.KeyboardModifier.NoModifier,
+    )
+
+
+def test_zone_canvas_handles_drag_resize_and_move(qapp: QApplication) -> None:
+    canvas = ZoneCanvas((0.2, 0.2, 0.8, 0.8))
+    canvas.resize(800, 600)
+    image = QImage(640, 360, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.darkGray)
+    canvas.set_image(image)
+    qapp.processEvents()
+    changes: list[tuple[float, float, float, float]] = []
+    canvas.region_changed.connect(changes.append)
+
+    # El lienzo de la imagen mantiene el aspecto 16:9 dentro del widget.
+    rect = canvas.image_rect()
+    assert rect.width() == pytest.approx(800.0)
+    assert rect.height() == pytest.approx(450.0)
+    assert rect.top() == pytest.approx(75.0)
+
+    # Arrastrar el tirador derecho hacia la izquierda reduce el ancho.
+    right = next(
+        point
+        for index, point in enumerate(canvas._handle_points())
+        if index == 5  # lateral derecho
+    )
+    canvas.mousePressEvent(_mouse_event(QEvent.Type.MouseButtonPress, right))
+    canvas.mouseMoveEvent(
+        _mouse_event(QEvent.Type.MouseMove, QPointF(right.x() - 160, right.y()))
+    )
+    canvas.mouseReleaseEvent(
+        _mouse_event(
+            QEvent.Type.MouseButtonRelease,
+            QPointF(right.x() - 160, right.y()),
+            buttons=Qt.MouseButton.NoButton,
+        )
+    )
+    assert changes
+    assert canvas.region[0] == pytest.approx(0.2)
+    assert canvas.region[2] == pytest.approx(0.6, abs=0.01)
+
+    # Arrastrar desde el interior mueve toda la zona sin cambiar su tamaño.
+    before = canvas.region
+    center = canvas._to_widget((before[0] + before[2]) / 2, (before[1] + before[3]) / 2)
+    canvas.mousePressEvent(_mouse_event(QEvent.Type.MouseButtonPress, center))
+    canvas.mouseMoveEvent(
+        _mouse_event(QEvent.Type.MouseMove, QPointF(center.x() + 80, center.y() + 45))
+    )
+    canvas.mouseReleaseEvent(
+        _mouse_event(
+            QEvent.Type.MouseButtonRelease,
+            QPointF(center.x() + 80, center.y() + 45),
+            buttons=Qt.MouseButton.NoButton,
+        )
+    )
+    moved = canvas.region
+    assert moved[0] - before[0] == pytest.approx(80.0 / 800.0, abs=0.01)
+    assert moved[1] - before[1] == pytest.approx(45.0 / 450.0, abs=0.01)
+    assert moved[2] - moved[0] == pytest.approx(before[2] - before[0], abs=0.01)
+    assert moved[3] - moved[1] == pytest.approx(before[3] - before[1], abs=0.01)
+
+    # El redimensionado respeta el mínimo del 5 % y los límites 0 a 100 %.
+    top_left = canvas._handle_points()[0]
+    canvas.mousePressEvent(_mouse_event(QEvent.Type.MouseButtonPress, top_left))
+    canvas.mouseMoveEvent(
+        _mouse_event(QEvent.Type.MouseMove, QPointF(top_left.x() + 5000, top_left.y() + 5000))
+    )
+    canvas.mouseReleaseEvent(
+        _mouse_event(
+            QEvent.Type.MouseButtonRelease,
+            QPointF(top_left.x() + 5000, top_left.y() + 5000),
+            buttons=Qt.MouseButton.NoButton,
+        )
+    )
+    x0, y0, x1, y1 = canvas.region
+    assert x1 - x0 == pytest.approx(0.05, abs=0.001)
+    assert y1 - y0 == pytest.approx(0.05, abs=0.001)
+    assert x0 <= x1 and y0 <= y1
+
+    # El pintado con imagen y sin imagen no debe lanzar errores.
+    assert not canvas.grab().isNull()
+    canvas.set_image(None)
+    assert not canvas.grab().isNull()
+
+
+def test_zone_editor_dialog_preview_apply_reset_and_cancel(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    config = AppConfig()
+    controller = RuntimeController(config, config_file=tmp_path / "config.json")
+    previews: list[tuple[float, float, float, float] | None] = []
+    original_set_preview = controller.set_preview_region
+
+    def spy_preview(region: tuple[float, float, float, float] | None) -> None:
+        previews.append(region)
+        original_set_preview(region)
+
+    controller.set_preview_region = spy_preview  # type: ignore[method-assign]
+
+    class FrameSource(QObject):
+        preview_ready = Signal(object)
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._current_image: QImage | None = None
+
+    source = FrameSource()
+    dialog = ZoneEditorDialog(controller, source)
+    try:
+        # Estado inicial sincronizado con la configuración y vista previa activa.
+        assert dialog.x1_spin.value() == pytest.approx(18.0)
+        assert dialog.x2_spin.value() == pytest.approx(82.0)
+        assert dialog.y1_spin.value() == pytest.approx(14.0)
+        assert dialog.y2_spin.value() == pytest.approx(78.0)
+        assert previews[-1] == (0.18, 14 / 100, 0.82, 0.78)
+        assert dialog.warning_label.isHidden() is True
+        assert "64 %" in dialog.size_label.text()
+
+        # Una imagen nueva se envía al lienzo.
+        image = QImage(640, 360, QImage.Format.Format_RGB32)
+        image.fill(Qt.GlobalColor.black)
+        source.preview_ready.emit(image)
+        qapp.processEvents()
+        assert dialog.canvas._image is image
+
+        # X1 no puede acercarse a menos del 5 % de X2: se recorta a 77 %.
+        dialog.x1_spin.setValue(90.0)
+        assert dialog.x1_spin.value() == pytest.approx(77.0)
+        assert dialog.x2_spin.value() == pytest.approx(82.0)
+        assert dialog.region[0] == pytest.approx(0.77)
+        assert dialog.region[2] == pytest.approx(0.82)
+        assert dialog.warning_label.isHidden() is False  # zona pequeña
+        assert "pequeña" in dialog.region_summary.text()
+
+        # Se puede colocar en el borde derecho de la vista (0 a 100 %) con un
+        # ancho mínimo del 5 %.
+        dialog.x2_spin.setValue(100.0)
+        dialog.x1_spin.setValue(95.0)
+        dialog.y1_spin.setValue(0.0)
+        dialog.y2_spin.setValue(100.0)
+        clean = dialog.region
+        assert clean[0] == pytest.approx(0.95)
+        assert clean[2] == pytest.approx(1.0)
+        assert clean[1] == pytest.approx(0.0)
+        assert clean[3] == pytest.approx(1.0)
+        assert dialog.warning_label.isHidden() is False  # ancho 5 %
+        assert previews[-1] == clean
+        assert controller.config.pointer.active_region == (0.18, 0.14, 0.82, 0.78)
+
+        # Restablecer recupera la zona por defecto sin aplicarla aún.
+        dialog._reset()
+        assert dialog.region == (0.18, 0.14, 0.82, 0.78)
+        assert dialog.x2_spin.value() == pytest.approx(82.0)
+        assert dialog.warning_label.isHidden() is True
+
+        # Cancelar restaura la zona anterior y limpia la vista previa.
+        dialog.x2_spin.setValue(70.0)
+        dialog.reject()
+        assert dialog.result() == ZoneEditorDialog.DialogCode.Rejected
+        assert previews[-1] is None
+        assert controller.config.pointer.active_region == (0.18, 0.14, 0.82, 0.78)
+    finally:
+        dialog.close()
+
+    # Aplicar devuelve la zona elegida y el diálogo principal la persiste.
+    dialog2 = ZoneEditorDialog(controller, source)
+    try:
+        dialog2.x1_spin.setValue(40.0)
+        dialog2.x2_spin.setValue(60.0)
+        dialog2.y1_spin.setValue(30.0)
+        dialog2.y2_spin.setValue(50.0)
+        chosen = dialog2.region
+        dialog2._apply()
+        assert dialog2.result() == ZoneEditorDialog.DialogCode.Accepted
+        assert previews[-1] is None
+        controller.set_active_region(chosen)
+        assert controller.config.pointer.active_region == pytest.approx(chosen)
+    finally:
+        dialog2.close()
+
+
+def test_zone_editor_dialog_drag_updates_spins_and_controller_preview(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    config = AppConfig()
+    controller = RuntimeController(config, config_file=tmp_path / "config.json")
+    dialog = ZoneEditorDialog(controller, None)
+    try:
+        dialog.canvas.resize(800, 600)
+        qapp.processEvents()
+        handle = dialog.canvas._handle_points()[2]  # esquina inferior derecha
+        dialog.canvas.mousePressEvent(_mouse_event(QEvent.Type.MouseButtonPress, handle))
+        dialog.canvas.mouseMoveEvent(
+            _mouse_event(QEvent.Type.MouseMove, QPointF(handle.x() - 120, handle.y() - 90))
+        )
+        dialog.canvas.mouseReleaseEvent(
+            _mouse_event(
+                QEvent.Type.MouseButtonRelease,
+                QPointF(handle.x() - 120, handle.y() - 90),
+                buttons=Qt.MouseButton.NoButton,
+            )
+        )
+        qapp.processEvents()
+        # Los campos numéricos reflejan el arrastre en vivo.
+        assert dialog.x2_spin.value() == pytest.approx(dialog.region[2] * 100.0, abs=0.1)
+        assert dialog.y2_spin.value() == pytest.approx(dialog.region[3] * 100.0, abs=0.1)
+        assert dialog.region[2] < 0.82
+        assert dialog.region[3] < 0.78
+
+        # Volver a mostrar la vista previa tras cerrar no deja residuos.
+        dialog.reject()
+        assert controller._preview_region is None
     finally:
         dialog.close()

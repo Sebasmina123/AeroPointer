@@ -25,9 +25,11 @@ from aeropointer.ui.presentation import region_text
 from aeropointer.ui.widgets import CameraView, StatusPill, card
 
 HOLD_SECONDS = 0.65
-MIN_SPAN = 0.25
+MIN_SPAN = 0.05
 MAX_SPREAD = 0.07
-MOVE_AWAY_DISTANCE = 0.10
+# Menor que MIN_SPAN para permitir calibrar zonas del 5 % sin que dos
+# esquinas consecutivas se confundan.
+MOVE_AWAY_DISTANCE = 0.03
 GRACE_SECONDS = 1.2
 
 CORNERS: tuple[tuple[str, str, str], ...] = (
@@ -207,7 +209,7 @@ class CalibrationDialog(QDialog):
         footer = QHBoxLayout()
         footer.setSpacing(8)
         self.footer_hint = QLabel(
-            "La zona debe medir al menos un 25 % del ancho y del alto de la vista. "
+            "La zona debe medir al menos un 5 % del ancho y del alto de la vista. "
             "Puedes repetir la calibración siempre que quieras."
         )
         self.footer_hint.setProperty("role", "small")
@@ -389,10 +391,10 @@ class CalibrationDialog(QDialog):
     def _finish(self, now: float) -> None:
         self._finished = True
         (tlx, tly), (trx, try_), (brx, bry), (blx, bly) = self._points
-        x_min = clamp((tlx + blx) / 2.0, 0.02, 0.98)
-        x_max = clamp((trx + brx) / 2.0, 0.02, 0.98)
-        y_min = clamp((tly + try_) / 2.0, 0.02, 0.98)
-        y_max = clamp((bly + bry) / 2.0, 0.02, 0.98)
+        x_min = clamp((tlx + blx) / 2.0, 0.0, 1.0)
+        x_max = clamp((trx + brx) / 2.0, 0.0, 1.0)
+        y_min = clamp((tly + try_) / 2.0, 0.0, 1.0)
+        y_max = clamp((bly + bry) / 2.0, 0.0, 1.0)
 
         if x_max - x_min < MIN_SPAN or y_max - y_min < MIN_SPAN:
             self._region = None
@@ -403,7 +405,7 @@ class CalibrationDialog(QDialog):
                 "para conservar la zona actual."
             )
             self.summary.setText(
-                "No se pudo crear la zona: el ancho o el alto capturados son menores del 25 % "
+                "No se pudo crear la zona: el ancho o el alto capturados son menores del 5 % "
                 "de la vista. Pulsa «Repetir» para intentarlo de nuevo."
             )
             return

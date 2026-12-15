@@ -256,9 +256,13 @@ class GestureRow(QWidget):
         title_label.setProperty("role", "guideTitle")
         hint_label = QLabel(hint)
         hint_label.setProperty("role", "guideHint")
+        hint_label.setWordWrap(True)
         text_layout.addWidget(title_label)
         text_layout.addWidget(hint_label)
         layout.addLayout(text_layout, 1)
+        self.icon_label = icon_label
+        self.title_label = title_label
+        self.hint_label = hint_label
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
 

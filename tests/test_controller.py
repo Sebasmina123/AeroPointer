@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 
 from aeropointer.config import AppConfig, CameraSettings, load_config
-from aeropointer.core.types import Button, Gesture, HandObservation
+from aeropointer.core.gesture_engine import ActionBindings
+from aeropointer.core.types import Button, DragMode, Gesture, HandObservation, Trigger
 from aeropointer.platform.base import ScreenRect
 from aeropointer.platform.simulation import VirtualMouseBackend
 from aeropointer.runtime import controller as controller_module
@@ -528,6 +529,123 @@ def test_controller_applies_settings_live(
         h.controller.stop()
 
 
+def test_controller_stabilization_and_actions_persist_and_reset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    h.controller.set_stabilization(72)
+    actions = ActionBindings(
+        left_click=Trigger.VERTICAL_TAP,
+        right_click=Trigger.TWO_FINGER_TAP,
+        drag=DragMode.INDEX_HOLD,
+    )
+    h.controller.set_actions(actions)
+    saved = load_config(h.controller.config_file)
+    assert saved.pointer.stabilization == 72
+    assert saved.actions == actions.sanitized()
+    assert saved.pointer.active_region == (0.18, 0.14, 0.82, 0.78)
+
+    # Las acciones se sanean antes de guardarse (no pueden compartir disparador).
+    h.controller.set_actions(
+        ActionBindings(
+            left_click=Trigger.VERTICAL_TAP,
+            right_click=Trigger.VERTICAL_TAP,
+            drag=DragMode.PINCH,
+        )
+    )
+    saved = load_config(h.controller.config_file)
+    assert saved.actions.left_click is Trigger.VERTICAL_TAP
+    assert saved.actions.right_click is Trigger.TWO_FINGER_TAP
+    assert saved.actions.drag is DragMode.INDEX_HOLD
+
+    h.controller.reset_pointer_settings()
+    saved = load_config(h.controller.config_file)
+    assert saved.pointer.stabilization == 35
+    assert saved.pointer.smoothing == 50
+    assert saved.pointer.active_region == (0.18, 0.14, 0.82, 0.78)
+    assert saved.actions == h.controller.config.actions  # Restablecer no borra acciones.
+
+
+def test_controller_preview_region_is_shown_but_not_persisted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    point = SyntheticHand(pose="point")
+    h.detector.current = point.observation()
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        h.controller.set_calibration_mode(True)
+        preview = (0.30, 0.20, 0.60, 0.70)
+        h.controller.set_preview_region(preview)
+        assert wait_until(
+            lambda: h.controller.latest_snapshot().active_region == preview
+        )
+        assert h.controller.config.pointer.active_region == (0.18, 0.14, 0.82, 0.78)
+        saved = load_config(h.controller.config_file)
+        assert saved.pointer.active_region == (0.18, 0.14, 0.82, 0.78)
+
+        h.controller.set_preview_region(None)
+        assert wait_until(
+            lambda: h.controller.latest_snapshot().active_region
+            == (0.18, 0.14, 0.82, 0.78)
+        )
+    finally:
+        h.controller.stop()
+
+
+def test_controller_actions_change_live_releases_and_rebinds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    point = SyntheticHand(pose="point")
+    pinched = point.with_pinch(0.1)
+    h.detector.current = point.observation()
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        backend = h.backends[0]
+
+        h.detector.current = pinched.observation()
+        assert wait_until(lambda: backend.button_is_down(Button.LEFT))
+
+        actions = ActionBindings(
+            left_click=Trigger.VERTICAL_TAP,
+            right_click=Trigger.TWO_FINGER_TAP,
+            drag=DragMode.NONE,
+        )
+        h.controller.set_actions(actions)
+        # El botón que estaba pulsado se libera al cambiar los enlaces.
+        assert wait_until(lambda: not backend.button_is_down(Button.LEFT))
+        assert wait_until(
+            lambda: h.controller.latest_snapshot().actions == actions.sanitized()
+        )
+
+        # La pinza ya no hace clic; el toque vertical sí.
+        h.detector.current = point.with_pinch(0.8).observation()
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        time.sleep(0.12)
+        h.detector.current = pinched.observation()
+        time.sleep(0.18)
+        assert not backend.button_is_down(Button.LEFT)
+
+        h.detector.current = point.observation()
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        time.sleep(0.08)
+        history_len = len(backend.history)
+        h.detector.current = point.moved(dy=0.07).observation()
+        time.sleep(0.07)
+        h.detector.current = point.observation()
+        assert wait_until(
+            lambda: any(
+                entry[:2] == ("down", Button.LEFT)
+                for entry in list(backend.history)[history_len:]
+            )
+        )
+    finally:
+        h.controller.stop()
+
+
 def test_controller_restart_recreates_camera(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -557,6 +675,7 @@ def test_controller_config_property_returns_copy(
 
 
 def test_snapshot_modes() -> None:
+    assert RuntimeSnapshot(loading=True).actions == ActionBindings()
     assert RuntimeSnapshot(loading=True).mode == "loading"
     assert RuntimeSnapshot(running=True, loading=False, simulated=True).mode == "simulation"
     assert RuntimeSnapshot(running=True, loading=False, simulated=False).mode == "live"

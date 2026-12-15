@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import numpy as np
 
-from aeropointer.core.types import Gesture, HoldAction
+from aeropointer.core.gesture_engine import ActionBindings
+from aeropointer.core.types import DragMode, Gesture, HoldAction, Trigger
 from aeropointer.runtime.controller import RuntimeSnapshot
 from aeropointer.ui.presentation import (
     gesture_display,
     mode_pill,
     output_label,
     region_text,
+    trigger_hint,
 )
 from aeropointer.vision.overlay import render_preview
 from tests.conftest import SyntheticHand
@@ -47,6 +49,14 @@ def test_region_text_formats_percentages() -> None:
     text = region_text((0.18, 0.14, 0.82, 0.78))
     assert "18" in text and "82" in text and "14" in text and "78" in text
     assert "Zona activa" in text
+    assert "tamaño 64 × 64 %" in text
+    assert "pequeña" not in text
+
+
+def test_region_text_warns_when_zone_is_small() -> None:
+    text = region_text((0.4, 0.4, 0.46, 0.45))
+    assert "tamaño 6 × 5 %" in text
+    assert "pequeña" in text
 
 
 # ------------------------------------------------------------ gesture_display
@@ -82,6 +92,35 @@ def test_gesture_display_each_gesture() -> None:
     assert gesture_display(snap(gesture=Gesture.SCROLL, scroll_direction=1)).title == "Scroll ↑"
     assert gesture_display(snap(gesture=Gesture.SCROLL, scroll_direction=-1)).title == "Scroll ↓"
     assert gesture_display(snap(gesture=Gesture.SCROLL, scroll_direction=0)).title == "Scroll"
+
+
+def test_gesture_display_adapts_to_action_bindings() -> None:
+    actions = ActionBindings(
+        left_click=Trigger.VERTICAL_TAP,
+        right_click=Trigger.PINCH,
+        drag=DragMode.INDEX_HOLD,
+    )
+    info = gesture_display(snap(gesture=Gesture.LEFT_CLICK, actions=actions))
+    assert info.title == "Clic izquierdo"
+    assert "pliega" in info.hint.lower()
+
+    drag = gesture_display(snap(gesture=Gesture.DRAG, actions=actions))
+    assert "índice" in drag.hint.lower()
+
+    right = gesture_display(snap(gesture=Gesture.RIGHT_CLICK, actions=actions))
+    assert "pinza" in right.hint.lower()
+
+    neutral = gesture_display(snap(gesture=Gesture.NEUTRAL, actions=actions))
+    assert "baja y súbelo" in neutral.hint.lower()
+
+    no_drag_actions = ActionBindings(
+        left_click=Trigger.VERTICAL_TAP,
+        right_click=Trigger.TWO_FINGER_TAP,
+        drag=DragMode.NONE,
+    )
+    left = gesture_display(snap(gesture=Gesture.LEFT_CLICK, actions=no_drag_actions))
+    assert "baja y sube" in left.hint.lower()
+    assert trigger_hint(Trigger.TWO_FINGER_TAP) == "Toque con índice y medio"
 
 
 def test_gesture_display_hold_progress_and_tone() -> None:

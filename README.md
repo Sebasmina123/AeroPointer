@@ -42,34 +42,58 @@ Controla el mouse de Windows con gestos de la mano frente a la webcam. Sin hardw
 
 AeroPointer convierte la webcam en un dispositivo de entrada. Detecta los puntos de tu mano con **MediaPipe Hand Landmarker**, interpreta gestos con una máquina de estados propia y mueve el cursor con la API nativa de Windows (`SendInput`).
 
-- **Puntero fluido**: el cursor se interpola a 120 Hz aunque la cámara vaya a 30 FPS.
-- **Zona activa calibrable**: un asistente te guía para elegir las cuatro esquinas de tu área cómoda de movimiento.
+- **Puntero fluido y estable**: el cursor se interpola a 120 Hz aunque la cámara vaya a 30 FPS, con suavizado One Euro y un control de **Estabilización** que reduce el temblor en reposo sin volver lento el movimiento.
+- **Zona activa a tu medida y muy pequeña**: elige un área cómoda de hasta un **5 %** por lado y colócala en cualquier parte de la vista (0–100 %). Puedes usar el asistente de cuatro esquinas o el **editor manual** con 8 tiradores, campos X1/X2/Y1/Y2 y vista previa en vivo.
+- **Acciones configurables**: decide qué gesto hace clic izquierdo, clic derecho y cuánto arrastra. La **pinza** sigue siendo la opción por defecto y el **toque vertical** es la alternativa principal para hacer clic sin pinzar.
 - **Gestos completos**: mover, clic izquierdo, doble clic, arrastrar, clic derecho, scroll, pausa y reanudación.
 - **Modo simulación por defecto**: al abrir la app tu mouse **no** se mueve hasta que lo actives expresamente.
 - **HUD flotante**: vista previa y gesto actual siempre encima, incluso con otra aplicación a pantalla completa.
 - **Bandeja del sistema**: el panel se puede ocultar y AeroPointer sigue trabajando en segundo plano.
+- **Aviso de cámara lenta**: si la cámara baja de ~15 FPS, el panel avisa para que el puntero no parezca ir a tirones.
 - **100 % local**: el modelo se descarga una vez y todo el procesamiento ocurre en tu equipo.
 
 ## Gestos
 
-| Gesto | Cómo hacerlo | Resultado |
+La tabla muestra la configuración **por defecto**. En la tarjeta **Acciones** del panel puedes cambiar qué gesto hace cada clic y cómo se arrastra; los cambios se aplican al instante y se guardan.
+
+| Gesto | Cómo hacerlo | Resultado por defecto |
 | :--- | :--- | :--- |
 | ☝️ **Índice** | Levanta solo el índice y muévelo dentro de la zona activa. | Mueve el puntero. |
 | 🤏 **Pinza** | Junta la punta del pulgar y del índice y mantenla ~0,05 s. | Clic izquierdo. |
 | 🤏🤏 **Doble pinza** | Haz dos pinzas seguidas. | Doble clic. |
 | 🤏➡️ **Pinza + mover** | Mantén la pinza y desplaza la mano más de lo que permite un temblor. | Arrastrar y soltar. |
+| 👆 **Toque vertical** | Desde apuntar, baja el índice y súbelo rápido (unos 5,5 % de la vista) sin cambiar de sitio. | Alternativa principal: clic en el punto anterior sin desplazar el cursor. |
+| ☝️ **Toque de índice** | Desde apuntar, pliega el índice y vuelve a extenderlo rápido. | Alternativa: clic en el punto anterior. |
 | ✌️ **Toque con dos dedos** | Levanta índice y medio, ciérralos un instante y vuelve a levantarlos. | Clic derecho. |
 | 🖐️ **Tres dedos** | Levanta índice, medio y anillo y sube o baja la mano. | Scroll arriba / abajo. |
 | ✊ **Puño mantenido** | Cierra el puño y mantenlo ~0,6 s. | Pausa los gestos. |
 | 🖐️ **Palma mantenida** | Abre la palma y mantenla ~0,6 s. | Reanuda los gestos. |
 
+### Acciones configurables
+
+En la tarjeta **Acciones** puedes elegir:
+
+- **Clic izquierdo**: Pinza (por defecto), Toque vertical, Toque de índice o Toque de dos dedos.
+- **Clic derecho**: Toque de dos dedos (por defecto), Pinza, Toque vertical o Toque de índice.
+- **Arrastrar**: Pinza (por defecto), Índice plegado (pliega el índice, mueve la mano y extiéndelo para soltar) o Ninguno.
+
+Reglas que aplica la app automáticamente:
+
+- El clic izquierdo y el derecho **no pueden compartir disparador**. Si eliges uno que ya estaba asignado al otro, se intercambian.
+- Si el clic izquierdo es **Pinza**, arrastrar usa la pinza automáticamente.
+- Si el clic izquierdo es un toque, puedes elegir arrastrar con **Índice plegado** o **Ninguno** (no con pinza).
+- La guía de gestos, la tira de estado y el HUD se adaptan al esquema que elijas.
+
 Detalles que conviene conocer:
 
 - **Histéresis y antirrebote** en la pinza: hace falta acercar los dedos por debajo de un umbral y separarlos por encima de otro más alto, durante un tiempo mínimo. Un roce no dispara clics.
 - **Pinza al aparecer la mano**: si la mano entra en cuadro con la pinza ya cerrada, AeroPointer espera a que la abras para evitar clics accidentales.
+- **Toque vertical**: al bajar el índice se congela el cursor para que el amago no lo desplace; si el dedo vuelve rápido al punto de partida, se hace clic exactamente ahí. Un descenso amplio o lento se interpreta como movimiento normal y el cursor se reanuda. Dos toques seguidos equivalen a doble clic.
+- **Toque de índice**: al plegar el índice se guarda el punto al que apuntabas; al extenderlo rápido se hace clic en ese punto. Mantenerlo plegado ~0,6 s sigue siendo la pausa con puño, pero durante la ventana de toque no se muestra la barra de pausa para evitar parpadeos. No dispara clic al entrar en cuadro ni al reanudar.
+- **Arrastrar con índice plegado**: con el índice recogido, mover la mano más de lo que permite un temblor pulsa y arrastra; al extender el índice se suelta. Si se pierde la mano, se pausa o se cambia de acciones, el botón se libera.
 - **Scroll proporcional**: la velocidad depende de cuánto muevas la mano con tres dedos.
 - **La palma no pausa**: pausar es cosa del puño; la palma solo se usa para reanudar.
-- **Temblor**: el suavizado de la interfaz ajusta el filtro One Euro de la posición y la inercia del cursor.
+- **Temblor**: el deslizador **Estabilización** (35 por defecto) añade una banda muerta que ignora micro-temblores sin apenas retraso; **Suavizado** ajusta el filtro One Euro y la inercia del cursor. Si la zona activa es muy pequeña, el panel te avisa de que el puntero puede volverse más sensible.
 
 ## Seguridad y privacidad
 
@@ -77,8 +101,8 @@ AeroPointer está pensado para usarse sin miedo en un equipo real:
 
 - **Siempre arranca en simulación.** El estado del interruptor «Control real del mouse» nunca se guarda en la configuración: cada vez que abres la app, el mouse está a salvo hasta que pulses el interruptor y confirmes el aviso.
 - **Atajo de emergencia global: `Ctrl + Alt + Espacio`.** Pausa o reanuda al instante desde cualquier aplicación y libera de inmediato cualquier botón que estuviera pulsado. No instala hooks de teclado ni pide permisos de administrador.
-- **Liberación automática de botones** si se pierde la mano, si se pausa, si se cierra la app o si falla la salida del puntero.
-- **Calibración sin efectos colaterales**: mientras el asistente está abierto, los gestos se suspenden y la palma no puede reanudar la sesión.
+- **Liberación automática de botones** si se pierde la mano, si se pausa, si se cierra la app, si falla la salida del puntero o si cambias las acciones mientras hay un botón pulsado.
+- **Calibración y edición sin efectos colaterales**: mientras el asistente o el editor de zona están abiertos, los gestos se suspenden y la palma no puede reanudar la sesión. El editor solo muestra una zona provisional en la vista previa hasta que pulsas «Aplicar zona»; «Cancelar» conserva la zona anterior.
 - **Sin imágenes guardadas ni enviadas.** Los fotogramas viven solo en memoria: no se escriben en disco, no se suben a ningún servidor y no hay telemetría. La única descarga de red es el modelo público de manos (~8 MB), verificado con SHA-256.
 - **Sin dependencias nativas opacas**: el movimiento y los clics se inyectan con `SendInput` mediante `ctypes`, y MediaPipe/OpenCV se ejecutan en local.
 
@@ -123,19 +147,21 @@ aeropointer
 1. **Abre la app**: `uv run aeropointer` (o el acceso directo que crees para `aeropointer.exe`).
 2. **Colócate frente a la cámara**: con buena luz frontal y la mano a unos 40–80 cm. Verás tu mano en la vista previa con el esqueleto dibujado.
 3. **Prueba en simulación**: el indicador superior dirá «Simulación». La vista previa muestra el puntero virtual y la zona activa; el mouse real no se mueve.
-4. **Calibra tu zona** (opcional pero muy recomendado): pulsa **Calibrar zona** y sigue las cuatro esquinas que propone el asistente. Cuanto más cómoda sea la zona, menos tendrás que estirar el brazo.
-5. **Activa el control real**: pulsa el interruptor **Control real del mouse** y confirma el aviso. El indicador pasará a «En vivo».
-6. **Para pausar**: cierra el puño 0,6 s, pulsa **Pausar** o usa `Ctrl + Alt + Espacio`. Para volver, abre la palma 0,6 s, pulsa **Reanudar** o repite el atajo.
-7. **Ajusta la sensación**: los deslizadores de **Suavizado** y **Velocidad de scroll** se aplican al instante y se guardan solos.
-8. **HUD flotante**: puedes activarlo o desactivarlo desde el panel o desde la bandeja. Arrástralo por cualquier zona libre para colocarlo donde quieras.
-9. **Cerrar**: la «X» oculta el panel en la bandeja del sistema; para salir del todo usa **Salir** en el menú de la bandeja.
+4. **Ajusta tu zona** (opcional pero muy recomendado): pulsa **Calibrar zona** y sigue las cuatro esquinas que propone el asistente, o pulsa **Editar zona** para colocar y redimensionar la zona manualmente con 8 tiradores, arrastrando toda la zona o escribiendo X1/X2/Y1/Y2 en %. Puedes hacerla tan pequeña como un 5 % por lado y situarla en cualquier parte de la vista (0–100 %). Cuanto más cómoda sea, menos tendrás que estirar el brazo.
+5. **Elige tus acciones** (opcional): en la tarjeta **Acciones** decide qué gesto hace clic izquierdo, clic derecho y cómo se arrastra. Por defecto todo funciona con pinza; si prefieres no pinzar, prueba **Toque vertical** como clic izquierdo.
+6. **Activa el control real**: pulsa el interruptor **Control real del mouse** y confirma el aviso. El indicador pasará a «En vivo».
+7. **Para pausar**: cierra el puño 0,6 s, pulsa **Pausar** o usa `Ctrl + Alt + Espacio`. Para volver, abre la palma 0,6 s, pulsa **Reanudar** o repite el atajo.
+8. **Ajusta la sensación**: **Estabilización** reduce el temblor en reposo, **Suavizado** regula la reacción del filtro y **Velocidad de scroll** la rueda. Se aplican al instante y se guardan solos.
+9. **HUD flotante**: puedes activarlo o desactivarlo desde el panel o desde la bandeja. Arrástralo por cualquier zona libre para colocarlo donde quieras.
+10. **Cerrar**: la «X» oculta el panel en la bandeja del sistema; para salir del todo usa **Salir** en el menú de la bandeja.
 
 ### Consejos para que los gestos respondan bien
 
 - Mantén la mano **dentro de la zona activa** y con la palma orientada hacia la cámara.
 - Para hacer pinza, junta las yemas del pulgar y del índice; no hace falta apretar.
+- Para el **toque vertical**, haz un amago corto hacia abajo y vuelve rápido; no hace falta bajar mucho ni mover toda la mano.
 - Haz los movimientos de scroll con tres dedos claramente separados del pulgar y del meñique.
-- Si el cursor tiembla, sube el suavizado; si lo notas lento, bájalo.
+- Si el cursor tiembla, sube **Estabilización** y luego **Suavizado**; si lo notas lento, bájalos. Si la zona activa es muy pequeña, el temblor se amplifica: compensa con más estabilización.
 
 ## Línea de comandos
 
@@ -155,14 +181,14 @@ AeroPointer guarda todo en `%LOCALAPPDATA%\AeroPointer\`:
 
 | Archivo | Contenido |
 | :--- | :--- |
-| `config.json` | Ajustes de cámara, zona activa, suavizado, scroll y preferencia del HUD. |
+| `config.json` | Ajustes de cámara, zona activa, estabilización, suavizado, acciones, scroll y preferencia del HUD. |
 | `models\hand_landmarker.task` | Modelo de detección de manos (regenerable con `download-model`). |
 | `logs\aeropointer.log` | Registro rotativo de la última ejecución (máximo ~3 MB). |
 
 - La configuración se escribe de forma **atómica** y se sanea al cargar: valores fuera de rango o tipos incorrectos vuelven a sus valores por defecto.
 - Puedes forzar otra ubicación del modelo con la variable de entorno `AEROPOINTER_MODEL`.
-- El botón **Restablecer** devuelve la zona activa, el suavizado y la velocidad de scroll a sus valores iniciales.
-- El tamaño de la zona activa se limita para que no sea degenerada (mínimo 15 % de ancho y alto de la vista).
+- El botón **Restablecer** devuelve la zona activa, la estabilización, el suavizado y la velocidad de scroll a sus valores iniciales; las acciones configurables se conservan.
+- La zona activa puede colocarse en cualquier parte de la vista (0–100 % en ambos ejes) y debe medir al menos un **5 %** de ancho y de alto; si se intenta hacer más pequeña, se restablece el eje afectado a la zona por defecto.
 
 ## Cómo funciona
 
@@ -178,17 +204,17 @@ AeroPointer guarda todo en `%LOCALAPPDATA%\AeroPointer\`:
 └─────────┬──────────┘                                                  │  (máquina de       │
           │                                                             │   estados pura)    │
           ▼                                                             └─────────┬──────────┘
-┌────────────────────┐    zona activa + One Euro                                     │
+┌────────────────────┐    zona activa + One Euro + estabilización                    │
 │ MouseBackend       │ ◀──────────── PointerMapper ◀────────────────────────────────┘
 │ SendInput / virtual│
 └────────────────────┘
 ```
 
-- **`core/`** es código puro sin cámara ni Qt: tipos de comandos, geometría de la mano, filtros One Euro y el `GestureEngine`, que se prueba con manos sintéticas.
+- **`core/`** es código puro sin cámara ni Qt: tipos de comandos, geometría de la mano, filtros One Euro y el `GestureEngine` con `ActionBindings`, que se prueba con manos sintéticas.
 - **`vision/`** encapsula la captura OpenCV, la descarga/verificación del modelo, el detector MediaPipe y el dibujo de la vista previa.
 - **`platform/`** aísla el sistema operativo: `WindowsMouseBackend` (`SendInput` + DPI awareness), el backend virtual de simulación y el sondeo del atajo global.
-- **`runtime/`** orquesta todo en un hilo de trabajo: `RuntimeController` (cámara → detector → motor → puntero) y `PointerOutput`, que interpola el cursor a 120 Hz y serializa movimiento y botones con un lock.
-- **`ui/`** es la capa PySide6: panel, HUD, asistente de calibración, tema oscuro y bandeja. Solo se comunica con el controlador mediante callbacks convertidos en señales Qt.
+- **`runtime/`** orquesta todo en un hilo de trabajo: `RuntimeController` (cámara → detector → motor → puntero) y `PointerOutput`, que interpola el cursor a 120 Hz y serializa movimiento y botones con un lock. `PointerMapper` aplica zona activa, One Euro y estabilización.
+- **`ui/`** es la capa PySide6: panel, HUD, asistente de calibración, editor manual de zona, tema oscuro y bandeja. Solo se comunica con el controlador mediante callbacks convertidos en señales Qt.
 
 En [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) tienes el detalle de cada módulo, la prioridad de gestos, el modelo de hilos y cómo extender AeroPointer.
 
@@ -199,7 +225,9 @@ En [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) tienes el detalle de cada mód
 | «No se pudo abrir la cámara» | Cierra otras apps que usen la webcam (Teams, Zoom, OBS…), reconecta la cámara y pulsa **Reiniciar cámara**. Ejecuta `aeropointer doctor`. |
 | La app no descarga el modelo | Comprueba la conexión y ejecuta `aeropointer download-model`. Si tienes el archivo en otro sitio, define `AEROPOINTER_MODEL` con su ruta. |
 | El mouse no se mueve | Revisa que el indicador diga «En vivo» y no «Simulación» ni «En pausa». Si perdiste la mano de vista, vuelve a colocarla en cuadro. |
-| El cursor tiembla o va lento | Ajusta **Suavizado**; recalibra la zona activa si tienes que estirar demasiado el brazo. |
+| El cursor tiembla o va lento | Sube **Estabilización** y luego **Suavizado** si tiembla; bájalos si lo notas lento. Si la zona activa es muy pequeña, agrándala o sube la estabilización. |
+| La cámara va lenta y aparece un aviso de FPS | Cierra otras apps que usen la webcam o el procesador, mejora la iluminación o reinicia la cámara. Con menos de ~15 FPS el puntero puede ir a tirones. |
+| El toque vertical no hace clic | Baja y sube el índice de forma breve sin bajar más de ~20 % de la vista ni tardar más de medio segundo; si el gesto se alarga se interpreta como movimiento. |
 | Los gestos no se detectan bien | Busca luz frontal, evita fondos con mucho movimiento y mantén la mano completa dentro del encuadre. |
 | El atajo `Ctrl + Alt + Espacio` no responde | Alguna aplicación puede estar capturándolo. Usa el botón **Pausar** del panel; el botón de emergencia de la interfaz siempre está disponible. |
 | La app no arranca y no sé por qué | Mira `%LOCALAPPDATA%\AeroPointer\logs\aeropointer.log` o lanza `uv run aeropointer run --verbose`. |
@@ -225,6 +253,8 @@ uv run mypy                          # tipado estricto
 - [ ] Perfiles de configuración por aplicación (sensibilidad distinta para el navegador, el editor, etc.).
 - [ ] Clic por permanencia (*dwell click*) como alternativa a la pinza.
 - [x] Calibración guiada de la zona activa.
+- [x] Editor manual de zona activa (mínimo 5 %, colocable en cualquier parte) y estabilización ajustable.
+- [x] Acciones configurables con toque vertical y toque de índice como alternativas a la pinza.
 - [x] HUD flotante, bandeja del sistema y atajo global de emergencia.
 - [ ] Instalador de Windows (MSI/Inno Setup) con acceso directo y arranque automático opcional.
 - [ ] Selector de cámara y resolución desde la interfaz.

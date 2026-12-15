@@ -3,6 +3,10 @@
 Es código puro: no conoce la cámara, MediaPipe, Qt ni Windows. Recibe una
 ``HandObservation`` (o ``None``) con una marca de tiempo monótona y devuelve
 comandos de puntero. Así se puede probar con secuencias sintéticas de gestos.
+
+Los gestos que disparan clics (pinza, toque vertical, toque de índice y toque
+de dos dedos) están desacoplados de las acciones (clic izquierdo, clic derecho
+y arrastrar) mediante :class:`ActionBindings`.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from aeropointer.core.types import (
     ButtonDown,
     ButtonUp,
     Click,
+    DragMode,
     EngineResult,
     Gesture,
     HandObservation,
@@ -25,6 +30,7 @@ from aeropointer.core.types import (
     MoveTo,
     PointerCommand,
     Scroll,
+    Trigger,
 )
 
 
@@ -41,24 +47,42 @@ class GestureSettings:
     # Arrastre: movimiento mínimo (en alturas de fotograma) para empezar a arrastrar.
     drag_threshold: float = 0.018
 
-    # Toque con dos dedos = clic derecho.
+    # Toque con dos dedos (por defecto, clic derecho).
     right_tap_up_min_ms: int = 50
     right_tap_down_min_ms: int = 28
     right_tap_down_max_ms: int = 280
     right_tap_total_max_ms: int = 750
     right_tap_cooldown_ms: int = 220
 
+    # Toque vertical: desde la pose de apuntar, el índice baja y vuelve a subir.
+    # Las distancias se miden en alturas de fotograma.
+    vertical_tap_distance: float = 0.055
+    vertical_tap_max_distance: float = 0.24
+    vertical_tap_max_ms: int = 550
+    vertical_tap_return_margin: float = 0.018
+    vertical_tap_cooldown_ms: int = 180
+
+    # Toque de índice: desde la pose de apuntar, se pliega y se extiende rápido.
+    index_tap_down_min_ms: int = 28
+    index_tap_down_max_ms: int = 320
+    index_tap_cooldown_ms: int = 140
+
     # Puño mantenido = pausa; palma mantenida = reanudar.
     pause_hold_ms: int = 600
     resume_hold_ms: int = 600
 
-    # Notchas de rueda por altura de fotograma recorrida con tres dedos.
+    # Muescas de rueda por altura de fotograma recorrida con tres dedos.
     scroll_gain: float = 18.0
 
     def sanitized(self) -> GestureSettings:
         """Devuelve una copia con todos los valores dentro de rangos seguros."""
         enter = clamp(self.pinch_enter, 0.05, 0.60)
         exit_ = clamp(self.pinch_exit, enter + 0.03, 0.95)
+        vertical_distance = clamp(self.vertical_tap_distance, 0.02, 0.20)
+        vertical_max = clamp(self.vertical_tap_max_distance, vertical_distance + 0.03, 0.50)
+        vertical_margin = clamp(self.vertical_tap_return_margin, 0.005, vertical_distance * 0.6)
+        index_min = int(clamp(self.index_tap_down_min_ms, 10, 250))
+        index_max = int(clamp(self.index_tap_down_max_ms, index_min + 20, 900))
         return replace(
             self,
             pinch_enter=enter,
@@ -71,10 +95,72 @@ class GestureSettings:
             right_tap_down_max_ms=int(clamp(self.right_tap_down_max_ms, 80, 800)),
             right_tap_total_max_ms=int(clamp(self.right_tap_total_max_ms, 200, 1500)),
             right_tap_cooldown_ms=int(clamp(self.right_tap_cooldown_ms, 0, 1000)),
+            vertical_tap_distance=vertical_distance,
+            vertical_tap_max_distance=vertical_max,
+            vertical_tap_max_ms=int(clamp(self.vertical_tap_max_ms, 150, 1500)),
+            vertical_tap_return_margin=vertical_margin,
+            vertical_tap_cooldown_ms=int(clamp(self.vertical_tap_cooldown_ms, 0, 1000)),
+            index_tap_down_min_ms=index_min,
+            index_tap_down_max_ms=index_max,
+            index_tap_cooldown_ms=int(clamp(self.index_tap_cooldown_ms, 0, 1000)),
             pause_hold_ms=int(clamp(self.pause_hold_ms, 200, 3000)),
             resume_hold_ms=int(clamp(self.resume_hold_ms, 200, 3000)),
             scroll_gain=clamp(self.scroll_gain, 2.0, 60.0),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ActionBindings:
+    """Qué gesto dispara cada acción del mouse."""
+
+    left_click: Trigger = Trigger.PINCH
+    right_click: Trigger = Trigger.TWO_FINGER_TAP
+    drag: DragMode = DragMode.PINCH
+
+    def sanitized(self) -> ActionBindings:
+        """Garantiza combinaciones válidas y coherentes.
+
+        - Clic izquierdo y derecho no pueden compartir disparador.
+        - Si el clic izquierdo usa la pinza, arrastrar usa la misma pinza.
+        - Si el clic izquierdo no usa la pinza, arrastrar solo puede ser
+          ``INDEX_HOLD`` o ``NONE``.
+        """
+        defaults = ActionBindings()
+        left = self.left_click if isinstance(self.left_click, Trigger) else defaults.left_click
+        right = self.right_click if isinstance(self.right_click, Trigger) else defaults.right_click
+        if left is right:
+            right = Trigger.TWO_FINGER_TAP if left is not Trigger.TWO_FINGER_TAP else Trigger.PINCH
+        drag = self.drag if isinstance(self.drag, DragMode) else defaults.drag
+        if left is Trigger.PINCH:
+            drag = DragMode.PINCH
+        elif drag is DragMode.PINCH:
+            drag = DragMode.INDEX_HOLD
+        return ActionBindings(left_click=left, right_click=right, drag=drag)
+
+
+def rebind_actions(
+    current: ActionBindings,
+    *,
+    left_click: Trigger | None = None,
+    right_click: Trigger | None = None,
+    drag: DragMode | None = None,
+) -> ActionBindings:
+    """Aplica un cambio de la interfaz intercambiando disparadores en conflicto.
+
+    Si el nuevo clic izquierdo choca con el derecho, el derecho recibe el
+    disparador anterior del izquierdo (y viceversa). Después se aplican las
+    reglas de :meth:`ActionBindings.sanitized`.
+    """
+    base = current.sanitized()
+    left = left_click if left_click is not None else base.left_click
+    right = right_click if right_click is not None else base.right_click
+    drag_mode = drag if drag is not None else base.drag
+
+    if left_click is not None and left_click is right:
+        right = base.left_click if base.left_click is not left else Trigger.TWO_FINGER_TAP
+    elif right_click is not None and right is base.left_click:
+        left = base.right_click if base.right_click is not right else Trigger.PINCH
+    return ActionBindings(left_click=left, right_click=right, drag=drag_mode).sanitized()
 
 
 class _PinchPhase(Enum):
@@ -90,11 +176,28 @@ class _TapPhase(Enum):
     COOLDOWN = "cooldown"
 
 
+class _FoldPhase(Enum):
+    IDLE = "idle"
+    UP = "up"
+    DOWN = "down"
+
+
+class _VerticalPhase(Enum):
+    IDLE = "idle"
+    ARMED = "armed"
+    DOWN = "down"
+
+
 class GestureEngine:
     """Reconoce gestos y emite comandos de puntero."""
 
-    def __init__(self, settings: GestureSettings | None = None) -> None:
+    def __init__(
+        self,
+        settings: GestureSettings | None = None,
+        actions: ActionBindings | None = None,
+    ) -> None:
         self._settings = (settings or GestureSettings()).sanitized()
+        self._actions = (actions or ActionBindings()).sanitized()
         self._paused = False
         self._prev_hand_present = False
         self._last_features: HandFeatures | None = None
@@ -103,6 +206,7 @@ class GestureEngine:
         self._pinch_t = 0.0
         self._pinch_ready_at = 0.0
         self._pinch_anchor = (0.0, 0.0)
+        self._pinch_button_held: Button | None = None
         self._dragging = False
         self._suppress_pinch = False
 
@@ -118,10 +222,28 @@ class GestureEngine:
         self._scroll_accum = 0.0
         self._scroll_dir: int = 0
 
+        self._fold_phase = _FoldPhase.IDLE
+        self._fold_start = 0.0
+        self._fold_ready_at = 0.0
+        self._fold_point_anchor = (0.0, 0.0)
+        self._fold_raw_anchor = (0.0, 0.0)
+        self._index_dragging = False
+
+        self._vertical_phase = _VerticalPhase.IDLE
+        self._vertical_anchor = (0.0, 0.0)
+        self._vertical_start = 0.0
+        self._vertical_ready_at = 0.0
+        self._vertical_last_y = 0.0
+        self._vertical_still_since = 0.0
+
     # ------------------------------------------------------------------ estado
     @property
     def settings(self) -> GestureSettings:
         return self._settings
+
+    @property
+    def actions(self) -> ActionBindings:
+        return self._actions
 
     @property
     def paused(self) -> bool:
@@ -130,23 +252,70 @@ class GestureEngine:
     def set_settings(self, settings: GestureSettings) -> None:
         self._settings = settings.sanitized()
 
-    def force_pause(self, now: float) -> tuple[PointerCommand, ...]:
-        """Pausa inmediata (botón de la interfaz o atajo de emergencia)."""
+    def set_actions(self, actions: ActionBindings) -> None:
+        """Cambia los enlaces de acciones y cancela cualquier gesto en curso.
+
+        El controlador es quien libera físicamente los botones que pudieran
+        estar pulsados mediante ``PointerOutput.release_all()``.
+        """
+        clean = actions.sanitized()
+        if clean == self._actions:
+            return
+        self._actions = clean
+        self._release_held_buttons()
+        self._reset_activity()
+        # Si la mano está en pinza al cambiar los enlaces, esperamos a que se
+        # abra para evitar un clic accidental con la nueva asignación.
+        f = self._last_features
+        self._suppress_pinch = bool(
+            f is not None and f.pinch_ratio <= self._settings.pinch_exit
+        )
+
+    def _click_action(self, trigger: Trigger) -> tuple[Button, Gesture] | None:
+        """Botón y gesto que produce un disparador según los enlaces actuales."""
+        if self._actions.left_click is trigger:
+            return Button.LEFT, Gesture.LEFT_CLICK
+        if self._actions.right_click is trigger:
+            return Button.RIGHT, Gesture.RIGHT_CLICK
+        return None
+
+    def _pinch_button(self) -> Button | None:
+        action = self._click_action(Trigger.PINCH)
+        return action[0] if action is not None else None
+
+    def _fold_enabled(self) -> bool:
+        return (
+            self._click_action(Trigger.INDEX_TAP) is not None
+            or self._actions.drag is DragMode.INDEX_HOLD
+        )
+
+    def _release_held_buttons(self) -> tuple[PointerCommand, ...]:
+        """Suelta cualquier botón pulsado por pinza o por arrastre de índice."""
         commands: list[PointerCommand] = []
-        if self._pinch_phase is _PinchPhase.DOWN:
+        if self._pinch_phase is _PinchPhase.DOWN and self._pinch_button_held is not None:
+            commands.append(ButtonUp(self._pinch_button_held))
+        if self._index_dragging:
             commands.append(ButtonUp(Button.LEFT))
         self._pinch_phase = _PinchPhase.IDLE
+        self._pinch_button_held = None
         self._dragging = False
+        self._index_dragging = False
+        return tuple(commands)
+
+    def force_pause(self, now: float) -> tuple[PointerCommand, ...]:
+        """Pausa inmediata (botón de la interfaz o atajo de emergencia)."""
+        commands = self._release_held_buttons()
         self._pinch_ready_at = now + self._settings.pinch_release_cooldown_ms / 1000.0
         self._reset_activity()
         self._paused = True
-        return tuple(commands)
+        return commands
 
     def force_resume(self, now: float) -> None:
         """Reanuda inmediatamente sin exigir la palma mantenida."""
         self._paused = False
         self._reset_activity()
         self._pinch_phase = _PinchPhase.IDLE
+        self._pinch_button_held = None
         self._dragging = False
         self._pinch_ready_at = now + self._settings.pinch_release_cooldown_ms / 1000.0
         f = self._last_features
@@ -161,6 +330,12 @@ class GestureEngine:
         self._scroll_active = False
         self._scroll_accum = 0.0
         self._scroll_dir = 0
+        self._fold_phase = _FoldPhase.IDLE
+        self._fold_start = 0.0
+        self._index_dragging = False
+        self._vertical_phase = _VerticalPhase.IDLE
+        self._vertical_start = 0.0
+        self._vertical_still_since = 0.0
 
     # --------------------------------------------------------------- fotograma
     def process(self, obs: HandObservation | None, now: float) -> EngineResult:
@@ -178,21 +353,29 @@ class GestureEngine:
         if self._paused:
             return self._process_paused(f, now)
 
-        result = self._process_pinch(f, geom.aspect, now)
-        if result is not None:
-            return result
+        pinch_result = self._process_pinch(f, geom.aspect, now)
+        if pinch_result is not None:
+            return pinch_result
+
+        fold_result = self._process_index_fold(f, geom.aspect, now)
+        if fold_result is not None:
+            return fold_result
 
         hold_action, hold_progress, pause_result = self._process_pause_hold(f, now)
         if pause_result is not None:
             return pause_result
 
-        right_click = self._process_two_finger_tap(f, now)
-        if right_click is not None:
-            return right_click
+        two_finger_result = self._process_two_finger_tap(f, now)
+        if two_finger_result is not None:
+            return two_finger_result
 
         scroll_result = self._process_scroll(f, now)
         if scroll_result is not None:
             return scroll_result
+
+        vertical_result = self._process_vertical_tap(f, now)
+        if vertical_result is not None:
+            return vertical_result
 
         if f.is_point:
             return EngineResult(
@@ -210,20 +393,16 @@ class GestureEngine:
 
     # ----------------------------------------------------------- sin mano / inicio
     def _handle_no_hand(self, now: float) -> EngineResult:
-        commands: list[PointerCommand] = []
-        if self._pinch_phase is _PinchPhase.DOWN:
-            # Seguridad: si la mano desaparece con el botón pulsado, se suelta.
-            commands.append(ButtonUp(Button.LEFT))
-        if self._pinch_phase is not _PinchPhase.IDLE:
+        was_pinching = self._pinch_phase is not _PinchPhase.IDLE
+        commands = self._release_held_buttons()
+        if was_pinching:
             self._pinch_ready_at = now + self._settings.pinch_release_cooldown_ms / 1000.0
-        self._pinch_phase = _PinchPhase.IDLE
-        self._dragging = False
         self._reset_activity()
         self._prev_hand_present = False
         self._suppress_pinch = False
         self._last_features = None
         return EngineResult(
-            commands=tuple(commands),
+            commands=commands,
             gesture=Gesture.NO_HAND,
             hand_present=False,
             paused=self._paused,
@@ -231,6 +410,7 @@ class GestureEngine:
 
     def _on_acquire(self, f: HandFeatures, now: float) -> None:
         self._pinch_phase = _PinchPhase.IDLE
+        self._pinch_button_held = None
         self._dragging = False
         self._pinch_ready_at = now
         self._reset_activity()
@@ -250,6 +430,7 @@ class GestureEngine:
                 self._paused = False
                 self._reset_activity()
                 self._pinch_phase = _PinchPhase.IDLE
+                self._pinch_button_held = None
                 self._dragging = False
                 self._suppress_pinch = False
                 self._pinch_ready_at = now
@@ -286,15 +467,15 @@ class GestureEngine:
         hold_s = self._settings.pause_hold_ms / 1000.0
         progress = clamp(elapsed / hold_s, 0.0, 1.0)
         if elapsed >= hold_s:
+            commands = self._release_held_buttons()
             self._paused = True
-            self._pinch_phase = _PinchPhase.IDLE
-            self._dragging = False
-            self._reset_activity()
             self._suppress_pinch = False
+            self._reset_activity()
             return (
                 None,
                 0.0,
                 EngineResult(
+                    commands=commands,
                     gesture=Gesture.PAUSED,
                     hand_present=True,
                     paused=True,
@@ -307,6 +488,10 @@ class GestureEngine:
         self, f: HandFeatures, aspect: float, now: float
     ) -> EngineResult | None:
         s = self._settings
+        button_now = self._pinch_button()
+
+        if self._pinch_phase is not _PinchPhase.DOWN and button_now is None:
+            return None
 
         if self._suppress_pinch:
             if f.pinch_ratio > s.pinch_exit:
@@ -317,6 +502,8 @@ class GestureEngine:
             return EngineResult(gesture=Gesture.NEUTRAL, hand_present=True)
 
         if self._pinch_phase is _PinchPhase.IDLE:
+            if button_now is None:
+                return None
             cooldown_ok = now >= self._pinch_ready_at
             if f.pinch_ratio < s.pinch_enter and cooldown_ok:
                 self._pinch_phase = _PinchPhase.PENDING
@@ -328,6 +515,10 @@ class GestureEngine:
             return None
 
         if self._pinch_phase is _PinchPhase.PENDING:
+            if button_now is None:
+                self._pinch_phase = _PinchPhase.IDLE
+                self._dragging = False
+                return None
             if f.pinch_ratio > s.pinch_exit:
                 # Contacto demasiado breve: se descarta como ruido.
                 self._pinch_phase = _PinchPhase.IDLE
@@ -335,30 +526,49 @@ class GestureEngine:
                 return EngineResult(gesture=Gesture.NEUTRAL, hand_present=True)
             if now - self._pinch_t >= s.pinch_debounce_ms / 1000.0:
                 self._pinch_phase = _PinchPhase.DOWN
+                self._pinch_button_held = button_now
                 self._pinch_t = now
                 self._pinch_anchor = (f.index_tip_x, f.index_tip_y)
                 self._dragging = False
+                action = self._click_action(Trigger.PINCH)
+                gesture = action[1] if action is not None else Gesture.LEFT_CLICK
                 return EngineResult(
-                    commands=(ButtonDown(Button.LEFT),),
-                    gesture=Gesture.LEFT_CLICK,
+                    commands=(ButtonDown(button_now),),
+                    gesture=gesture,
                     hand_present=True,
                 )
             return EngineResult(gesture=Gesture.NEUTRAL, hand_present=True)
 
         # _PinchPhase.DOWN
+        held = self._pinch_button_held
+        if held is None:
+            self._pinch_phase = _PinchPhase.IDLE
+            self._dragging = False
+            return None
+
+        action = self._click_action(Trigger.PINCH)
+        if action is not None and action[0] is held:
+            held_gesture = action[1]
+        else:
+            held_gesture = (
+                Gesture.RIGHT_CLICK if held is Button.RIGHT else Gesture.LEFT_CLICK
+            )
+
         if f.pinch_ratio > s.pinch_exit:
             self._pinch_phase = _PinchPhase.IDLE
+            self._pinch_button_held = None
             self._dragging = False
             self._pinch_ready_at = now + s.pinch_release_cooldown_ms / 1000.0
             return EngineResult(
-                commands=(ButtonUp(Button.LEFT),),
+                commands=(ButtonUp(held),),
                 gesture=Gesture.NEUTRAL,
                 hand_present=True,
             )
 
+        drag_enabled = self._actions.drag is DragMode.PINCH
         dx = (f.index_tip_x - self._pinch_anchor[0]) * aspect
         dy = f.index_tip_y - self._pinch_anchor[1]
-        if not self._dragging and math.hypot(dx, dy) >= s.drag_threshold:
+        if drag_enabled and not self._dragging and math.hypot(dx, dy) >= s.drag_threshold:
             self._dragging = True
 
         if self._dragging:
@@ -370,17 +580,169 @@ class GestureEngine:
             )
         return EngineResult(
             commands=(),
-            gesture=Gesture.LEFT_CLICK,
+            gesture=held_gesture,
             hand_present=True,
         )
 
-    # -------------------------------------------------- clic derecho (dos dedos)
+    # ------------------------------------------- toque de índice / índice plegado
+    def _process_index_fold(
+        self, f: HandFeatures, aspect: float, now: float
+    ) -> EngineResult | None:
+        """Reconoce el toque de índice y, si está configurado, el arrastre plegado.
+
+        La pose de partida es «apuntar» (solo el índice extendido). Al plegar el
+        índice se congela el puntero; si se vuelve a extender rápido se emite un
+        clic en el punto donde se apuntaba. Si se mantiene plegado se puede
+        arrastrar (cuando ``drag`` es ``INDEX_HOLD``) o pausar como un puño.
+        """
+        if not self._fold_enabled():
+            if self._index_dragging:
+                self._index_dragging = False
+            self._fold_phase = _FoldPhase.IDLE
+            return None
+
+        s = self._settings
+        phase = self._fold_phase
+        tap = self._click_action(Trigger.INDEX_TAP)
+        drag_enabled = self._actions.drag is DragMode.INDEX_HOLD
+
+        if phase is _FoldPhase.IDLE:
+            if f.is_point:
+                self._fold_phase = _FoldPhase.UP
+                self._fold_point_anchor = (f.index_tip_x, f.index_tip_y)
+                self._fold_raw_anchor = (f.index_tip_x, f.index_tip_y)
+            return None
+
+        if phase is _FoldPhase.UP:
+            if f.is_point:
+                self._fold_point_anchor = (f.index_tip_x, f.index_tip_y)
+                return None
+            if f.is_fist:
+                if now < self._fold_ready_at:
+                    # Cooldown tras un toque: ignoramos este pliegue.
+                    self._fold_phase = _FoldPhase.IDLE
+                    return EngineResult(gesture=Gesture.NEUTRAL, hand_present=True)
+                self._fold_phase = _FoldPhase.DOWN
+                self._fold_start = now
+                self._fold_raw_anchor = (f.index_tip_x, f.index_tip_y)
+                self._index_dragging = False
+                self._vertical_phase = _VerticalPhase.IDLE
+                return EngineResult(gesture=Gesture.NEUTRAL, hand_present=True)
+            # Otra pose (por ejemplo, dos dedos) cancela la secuencia.
+            self._fold_phase = _FoldPhase.IDLE
+            return None
+
+        # _FoldPhase.DOWN: el índice está plegado.
+        elapsed = now - self._fold_start
+        hold_s = s.pause_hold_ms / 1000.0
+
+        if f.is_point:
+            was_dragging = self._index_dragging
+            self._fold_phase = _FoldPhase.UP
+            self._index_dragging = False
+            self._fold_ready_at = now + s.index_tap_cooldown_ms / 1000.0
+            self._fold_point_anchor = (f.index_tip_x, f.index_tip_y)
+            if was_dragging:
+                return EngineResult(
+                    commands=(
+                        ButtonUp(Button.LEFT),
+                        MoveTo(f.index_tip_x, f.index_tip_y),
+                    ),
+                    gesture=Gesture.NEUTRAL,
+                    hand_present=True,
+                )
+            if (
+                tap is not None
+                and s.index_tap_down_min_ms / 1000.0
+                <= elapsed
+                <= s.index_tap_down_max_ms / 1000.0
+            ):
+                button, gesture = tap
+                target_x, target_y = self._fold_point_anchor
+                return EngineResult(
+                    commands=(MoveTo(target_x, target_y), Click(button)),
+                    gesture=gesture,
+                    hand_present=True,
+                )
+            return EngineResult(gesture=Gesture.NEUTRAL, hand_present=True)
+
+        if not f.is_fist:
+            commands: tuple[PointerCommand, ...] = ()
+            if self._index_dragging:
+                commands = (ButtonUp(Button.LEFT),)
+            self._fold_phase = _FoldPhase.IDLE
+            self._index_dragging = False
+            if commands:
+                return EngineResult(
+                    commands=commands,
+                    gesture=Gesture.NEUTRAL,
+                    hand_present=True,
+                )
+            return None
+
+        raw_dx = f.index_tip_x - self._fold_raw_anchor[0]
+        raw_dy = f.index_tip_y - self._fold_raw_anchor[1]
+        virtual_x = self._fold_point_anchor[0] + raw_dx
+        virtual_y = self._fold_point_anchor[1] + raw_dy
+
+        if drag_enabled:
+            if self._index_dragging:
+                return EngineResult(
+                    commands=(MoveTo(virtual_x, virtual_y),),
+                    gesture=Gesture.DRAG,
+                    hand_present=True,
+                    dragging=True,
+                )
+            if math.hypot(raw_dx * aspect, raw_dy) >= s.drag_threshold:
+                self._index_dragging = True
+                return EngineResult(
+                    commands=(
+                        MoveTo(*self._fold_point_anchor),
+                        ButtonDown(Button.LEFT),
+                    ),
+                    gesture=Gesture.DRAG,
+                    hand_present=True,
+                    dragging=True,
+                )
+
+        if elapsed >= hold_s:
+            self._paused = True
+            self._suppress_pinch = False
+            self._reset_activity()
+            return EngineResult(
+                gesture=Gesture.PAUSED,
+                hand_present=True,
+                paused=True,
+            )
+
+        tap_window = s.index_tap_down_max_ms / 1000.0 if tap is not None else 0.0
+        if elapsed < tap_window:
+            # Durante la ventana de toque no mostramos la barra de pausa para
+            # que no parpadee con cada clic.
+            return EngineResult(gesture=Gesture.NEUTRAL, hand_present=True)
+
+        remaining = max(hold_s - tap_window, 1e-3)
+        progress = clamp((elapsed - tap_window) / remaining, 0.0, 1.0)
+        return EngineResult(
+            gesture=Gesture.NEUTRAL,
+            hand_present=True,
+            hold_action=HoldAction.PAUSE,
+            hold_progress=progress,
+        )
+
+    # -------------------------------------------------- toque de dos dedos
     def _process_two_finger_tap(self, f: HandFeatures, now: float) -> EngineResult | None:
+        action = self._click_action(Trigger.TWO_FINGER_TAP)
+        if action is None:
+            self._tap_phase = _TapPhase.IDLE
+            return None
+
         s = self._settings
         phase = self._tap_phase
 
         if phase is _TapPhase.IDLE:
             if f.is_two_fingers:
+                self._vertical_phase = _VerticalPhase.IDLE
                 self._tap_phase = _TapPhase.UP
                 self._tap_start = now
             return None
@@ -416,9 +778,10 @@ class GestureEngine:
             ):
                 self._tap_phase = _TapPhase.COOLDOWN
                 self._tap_t = now
+                button, gesture = action
                 return EngineResult(
-                    commands=(Click(Button.RIGHT),),
-                    gesture=Gesture.RIGHT_CLICK,
+                    commands=(Click(button),),
+                    gesture=gesture,
                     hand_present=True,
                 )
             return None
@@ -440,6 +803,7 @@ class GestureEngine:
 
         if not self._scroll_active:
             self._scroll_active = True
+            self._vertical_phase = _VerticalPhase.IDLE
             self._scroll_last_y = f.wrist_y
             self._scroll_accum = 0.0
             self._scroll_dir = 0
@@ -465,3 +829,90 @@ class GestureEngine:
             hand_present=True,
             scroll_direction=1 if self._scroll_dir > 0 else (-1 if self._scroll_dir < 0 else 0),
         )
+
+    # ------------------------------------------------------------ toque vertical
+    def _process_vertical_tap(self, f: HandFeatures, now: float) -> EngineResult | None:
+        """Desde «apuntar», detecta una bajada y subida rápida del índice.
+
+        Mientras el dedo está por debajo del punto de partida se congela el
+        puntero para que el cursor no acompañe el amago. Si el dedo vuelve
+        cerca del punto de partida a tiempo, se hace clic exactamente ahí.
+        """
+        action = self._click_action(Trigger.VERTICAL_TAP)
+        if action is None:
+            self._vertical_phase = _VerticalPhase.IDLE
+            return None
+
+        s = self._settings
+        phase = self._vertical_phase
+
+        if not f.is_point:
+            self._vertical_phase = _VerticalPhase.IDLE
+            if phase is _VerticalPhase.DOWN:
+                return EngineResult(gesture=Gesture.NEUTRAL, hand_present=True)
+            return None
+
+        x, y = f.index_tip_x, f.index_tip_y
+
+        if phase is _VerticalPhase.IDLE:
+            self._vertical_phase = _VerticalPhase.ARMED
+            self._vertical_anchor = (x, y)
+            self._vertical_last_y = y
+            self._vertical_still_since = now
+            return None
+
+        if phase is _VerticalPhase.ARMED:
+            ax, ay = self._vertical_anchor
+            if y <= ay + 0.002:
+                # La mano sube o se desplaza a la altura del ancla: seguimos el punto.
+                self._vertical_anchor = (x, y)
+                self._vertical_last_y = y
+                self._vertical_still_since = now
+                return None
+            if y - ay < s.vertical_tap_distance:
+                if abs(y - self._vertical_last_y) > 0.004:
+                    self._vertical_last_y = y
+                    self._vertical_still_since = now
+                elif now - self._vertical_still_since >= 0.18:
+                    # Bajada lenta y detenida: no es un toque; fijamos nueva ancla.
+                    self._vertical_anchor = (x, y)
+                    self._vertical_last_y = y
+                    self._vertical_still_since = now
+                return None
+            if now >= self._vertical_ready_at:
+                self._vertical_phase = _VerticalPhase.DOWN
+                self._vertical_start = now
+                return EngineResult(gesture=Gesture.MOVE, hand_present=True)
+            return None
+
+        # _VerticalPhase.DOWN: amago de toque en curso; el puntero está congelado.
+        ax, ay = self._vertical_anchor
+        elapsed = now - self._vertical_start
+        dip = y - ay
+        if dip > s.vertical_tap_max_distance or elapsed > s.vertical_tap_max_ms / 1000.0:
+            # No era un toque (movimiento normal hacia abajo): reanudamos el puntero.
+            self._vertical_phase = _VerticalPhase.ARMED
+            self._vertical_anchor = (x, y)
+            self._vertical_last_y = y
+            self._vertical_still_since = now
+            self._vertical_ready_at = now
+            return EngineResult(
+                commands=(MoveTo(x, y),),
+                gesture=Gesture.MOVE,
+                hand_present=True,
+            )
+
+        if dip <= s.vertical_tap_return_margin:
+            self._vertical_phase = _VerticalPhase.ARMED
+            self._vertical_anchor = (x, min(ay, y))
+            self._vertical_last_y = y
+            self._vertical_still_since = now
+            self._vertical_ready_at = now + s.vertical_tap_cooldown_ms / 1000.0
+            button, gesture = action
+            return EngineResult(
+                commands=(MoveTo(ax, ay), Click(button)),
+                gesture=gesture,
+                hand_present=True,
+            )
+
+        return EngineResult(gesture=Gesture.MOVE, hand_present=True)

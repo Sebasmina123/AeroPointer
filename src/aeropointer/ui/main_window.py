@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QCloseEvent, QImage
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -29,6 +30,8 @@ from PySide6.QtWidgets import (
 
 from aeropointer import __version__
 from aeropointer.config import AppConfig
+from aeropointer.core.gesture_engine import ActionBindings, rebind_actions
+from aeropointer.core.types import DragMode, Trigger
 from aeropointer.runtime.controller import RuntimeController, RuntimeSnapshot
 from aeropointer.ui.calibration import CalibrationDialog
 from aeropointer.ui.hud import HUD
@@ -49,6 +52,38 @@ from aeropointer.ui.widgets import (
     card,
     key_cap,
 )
+from aeropointer.ui.zone_editor import ZoneEditorDialog
+
+_TRIGGER_LABELS: dict[Trigger, str] = {
+    Trigger.PINCH: "Pinza",
+    Trigger.VERTICAL_TAP: "Toque vertical",
+    Trigger.INDEX_TAP: "Toque de índice",
+    Trigger.TWO_FINGER_TAP: "Toque de dos dedos",
+}
+_LEFT_TRIGGER_ORDER = (
+    Trigger.PINCH,
+    Trigger.VERTICAL_TAP,
+    Trigger.INDEX_TAP,
+    Trigger.TWO_FINGER_TAP,
+)
+_RIGHT_TRIGGER_ORDER = (
+    Trigger.TWO_FINGER_TAP,
+    Trigger.PINCH,
+    Trigger.VERTICAL_TAP,
+    Trigger.INDEX_TAP,
+)
+_TRIGGER_ICONS: dict[Trigger, str] = {
+    Trigger.PINCH: "🤏",
+    Trigger.VERTICAL_TAP: "👆",
+    Trigger.INDEX_TAP: "☝️",
+    Trigger.TWO_FINGER_TAP: "✌️",
+}
+_TRIGGER_CLICK_HINTS: dict[Trigger, str] = {
+    Trigger.PINCH: "Pinza pulgar–índice",
+    Trigger.VERTICAL_TAP: "Baja y sube el índice rápido",
+    Trigger.INDEX_TAP: "Pliega y extiende el índice rápido",
+    Trigger.TWO_FINGER_TAP: "Toque con índice y medio",
+}
 
 
 class RuntimeBridge(QObject):
@@ -89,6 +124,7 @@ class MainWindow(QMainWindow):
         self._tray_hud_action: QAction | None = None
         self._tray_hint_shown = False
         self._quitting = False
+        self._syncing_actions = False
 
         self.setWindowTitle("AeroPointer")
         self.setWindowIcon(make_app_icon())
@@ -109,6 +145,10 @@ class MainWindow(QMainWindow):
         self._scroll_timer = QTimer(self)
         self._scroll_timer.setSingleShot(True)
         self._scroll_timer.timeout.connect(self._commit_scroll)
+
+        self._stabilization_timer = QTimer(self)
+        self._stabilization_timer.setSingleShot(True)
+        self._stabilization_timer.timeout.connect(self._commit_stabilization)
 
         self._build_ui()
         self._init_controls_from_config()
@@ -244,6 +284,12 @@ class MainWindow(QMainWindow):
         metrics.addWidget(self.inference_tile, 1)
         metrics.addWidget(self.output_tile, 1)
         left.addLayout(metrics)
+
+        self.fps_warning = QLabel("")
+        self.fps_warning.setProperty("role", "warning")
+        self.fps_warning.setWordWrap(True)
+        self.fps_warning.hide()
+        left.addWidget(self.fps_warning)
         return left
 
     def _build_right_column(self) -> QScrollArea:
@@ -309,6 +355,37 @@ class MainWindow(QMainWindow):
         ctl.addLayout(hud_row)
         layout.addWidget(control_card)
 
+        # ------------------------------------------------------------ Acciones
+        actions_card, act = card()
+        actions_title = QLabel("Acciones")
+        actions_title.setProperty("role", "cardTitle")
+        act.addWidget(actions_title)
+
+        self.left_action_combo = QComboBox()
+        self.left_action_combo.setToolTip("Gesto que hace clic izquierdo")
+        for trigger in _LEFT_TRIGGER_ORDER:
+            self.left_action_combo.addItem(_TRIGGER_LABELS[trigger], trigger.value)
+        self.left_action_combo.currentIndexChanged.connect(self._on_left_action_changed)
+        act.addLayout(self._combo_row("Clic izquierdo", self.left_action_combo))
+
+        self.right_action_combo = QComboBox()
+        self.right_action_combo.setToolTip("Gesto que hace clic derecho")
+        for trigger in _RIGHT_TRIGGER_ORDER:
+            self.right_action_combo.addItem(_TRIGGER_LABELS[trigger], trigger.value)
+        self.right_action_combo.currentIndexChanged.connect(self._on_right_action_changed)
+        act.addLayout(self._combo_row("Clic derecho", self.right_action_combo))
+
+        self.drag_action_combo = QComboBox()
+        self.drag_action_combo.setToolTip("Cómo se mantiene pulsado el botón al arrastrar")
+        self.drag_action_combo.currentIndexChanged.connect(self._on_drag_action_changed)
+        act.addLayout(self._combo_row("Arrastrar", self.drag_action_combo))
+
+        actions_hint = QLabel("Los cambios se aplican al instante y se guardan.")
+        actions_hint.setProperty("role", "small")
+        actions_hint.setWordWrap(True)
+        act.addWidget(actions_hint)
+        layout.addWidget(actions_card)
+
         # ------------------------------------------------------------ Ajustes
         adjust_card, adj = card()
         adjust_title = QLabel("Sensación de uso")
@@ -339,6 +416,34 @@ class MainWindow(QMainWindow):
         smooth_ends.addWidget(stable)
         adj.addLayout(smooth_ends)
 
+        stab_top = QHBoxLayout()
+        stab_label = QLabel("Estabilización")
+        stab_label.setProperty("role", "controlLabel")
+        self.stabilization_value = QLabel("35")
+        self.stabilization_value.setProperty("role", "sliderValue")
+        self.stabilization_value.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        stab_top.addWidget(stab_label)
+        stab_top.addStretch(1)
+        stab_top.addWidget(self.stabilization_value)
+        adj.addLayout(stab_top)
+        self.stabilization_slider = QSlider(Qt.Orientation.Horizontal)
+        self.stabilization_slider.setRange(0, 100)
+        self.stabilization_slider.setToolTip(
+            "Banda muerta que ignora los micro-temblores de la mano sin añadir retraso."
+        )
+        adj.addWidget(self.stabilization_slider)
+        stab_ends = QHBoxLayout()
+        stab_low = QLabel("Poco")
+        stab_low.setProperty("role", "small")
+        stab_high = QLabel("Mucho")
+        stab_high.setProperty("role", "small")
+        stab_ends.addWidget(stab_low)
+        stab_ends.addStretch(1)
+        stab_ends.addWidget(stab_high)
+        adj.addLayout(stab_ends)
+
         scroll_top = QHBoxLayout()
         scroll_label = QLabel("Velocidad de scroll")
         scroll_label.setProperty("role", "controlLabel")
@@ -364,10 +469,15 @@ class MainWindow(QMainWindow):
         self.calibrate_button = QPushButton("Calibrar zona")
         self.calibrate_button.setProperty("variant", "outline")
         self.calibrate_button.clicked.connect(self._open_calibration)
+        self.edit_zone_button = QPushButton("Editar zona")
+        self.edit_zone_button.setProperty("variant", "outline")
+        self.edit_zone_button.setToolTip("Colocar y redimensionar la zona manualmente")
+        self.edit_zone_button.clicked.connect(self._open_zone_editor)
         self.reset_button = QPushButton("Restablecer")
         self.reset_button.setProperty("variant", "ghost")
         self.reset_button.clicked.connect(self._on_reset_clicked)
         adjust_buttons.addWidget(self.calibrate_button, 1)
+        adjust_buttons.addWidget(self.edit_zone_button, 1)
         adjust_buttons.addWidget(self.reset_button)
         adj.addLayout(adjust_buttons)
         layout.addWidget(adjust_card)
@@ -378,21 +488,27 @@ class MainWindow(QMainWindow):
         guide_title.setProperty("role", "cardTitle")
         gd.addWidget(guide_title)
         gd.setSpacing(4)
-        guide_rows = [
-            ("☝️", "Mover puntero", "Solo el índice extendido"),
-            ("🤏", "Clic izquierdo", "Pinza pulgar–índice · doble pinza = doble clic"),
-            ("🤏", "Arrastrar", "Mantén la pinza y mueve la mano"),
-            ("✌️", "Clic derecho", "Toque con índice y medio"),
-            ("🖐️", "Scroll", "Tres dedos · mueve arriba o abajo"),
-            ("✊", "Pausa / reanudar", "Puño 0,6 s para pausar · palma 0,6 s para volver"),
-        ]
-        for icon, title, hint in guide_rows:
-            gd.addWidget(GestureRow(icon, title, hint))
+        self.guide_layout = QVBoxLayout()
+        self.guide_layout.setContentsMargins(0, 0, 0, 0)
+        self.guide_layout.setSpacing(4)
+        gd.addLayout(self.guide_layout)
+        self._guide_rows: list[GestureRow] = []
         layout.addWidget(guide_card)
         layout.addStretch(1)
 
         scroll.setWidget(content)
         return scroll
+
+    @staticmethod
+    def _combo_row(label_text: str, combo: QComboBox) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        label = QLabel(label_text)
+        label.setProperty("role", "controlLabel")
+        label.setMinimumWidth(98)
+        row.addWidget(label)
+        row.addWidget(combo, 1)
+        return row
 
     def _build_footer(self) -> QHBoxLayout:
         footer = QHBoxLayout()
@@ -420,6 +536,12 @@ class MainWindow(QMainWindow):
         self.smoothing_value.setText(str(cfg.pointer.smoothing))
         self.smoothing_slider.valueChanged.connect(self._on_smoothing_changed)
 
+        self.stabilization_slider.blockSignals(True)
+        self.stabilization_slider.setValue(cfg.pointer.stabilization)
+        self.stabilization_slider.blockSignals(False)
+        self.stabilization_value.setText(str(cfg.pointer.stabilization))
+        self.stabilization_slider.valueChanged.connect(self._on_stabilization_changed)
+
         self.scroll_slider.blockSignals(True)
         self.scroll_slider.setValue(round(cfg.gesture.scroll_gain))
         self.scroll_slider.blockSignals(False)
@@ -430,6 +552,8 @@ class MainWindow(QMainWindow):
         self.hud_toggle.toggled.connect(self._on_hud_toggled)
         self.real_toggle.toggled.connect(self._on_real_toggled)
         self.region_label.setText(region_text(cfg.pointer.active_region))
+        self._sync_action_controls()
+        self._rebuild_guide()
 
     # ------------------------------------------------------------------ bandeja
     def _setup_tray(self) -> None:
@@ -610,6 +734,7 @@ class MainWindow(QMainWindow):
         self.pause_button.setEnabled(can_control and now >= self._pause_cooldown_until)
         self.restart_button.setEnabled(not snapshot.loading)
         self.calibrate_button.setEnabled(can_control)
+        self.edit_zone_button.setEnabled(can_control)
 
         # Métricas
         if snapshot.running:
@@ -620,6 +745,20 @@ class MainWindow(QMainWindow):
             self.fps_tile.set_value("—")
             self.inference_tile.set_value("—")
             self.output_tile.set_value(output_label(snapshot))
+
+        if (
+            snapshot.running
+            and not snapshot.loading
+            and snapshot.fps > 0.5
+            and snapshot.fps < 15.0
+        ):
+            self.fps_warning.setText(
+                f"⚠ Cámara lenta ({snapshot.fps:.0f} FPS): el puntero puede ir a tirones. "
+                "Cierra otras aplicaciones o baja la resolución de la cámara."
+            )
+            self.fps_warning.show()
+        else:
+            self.fps_warning.hide()
 
         self.region_label.setText(region_text(snapshot.active_region))
 
@@ -666,6 +805,7 @@ class MainWindow(QMainWindow):
         self._hud.preview.set_placeholder("Reiniciando cámara…", "")
         self.pause_button.setEnabled(False)
         self.calibrate_button.setEnabled(False)
+        self.edit_zone_button.setEnabled(False)
         self._controller.restart()
 
     def _on_real_toggled(self, checked: bool) -> None:
@@ -709,6 +849,14 @@ class MainWindow(QMainWindow):
         self._controller.set_smoothing(self.smoothing_slider.value())
         self._config = self._controller.config
 
+    def _on_stabilization_changed(self, value: int) -> None:
+        self.stabilization_value.setText(str(value))
+        self._stabilization_timer.start(180)
+
+    def _commit_stabilization(self) -> None:
+        self._controller.set_stabilization(self.stabilization_slider.value())
+        self._config = self._controller.config
+
     def _on_scroll_changed(self, value: int) -> None:
         self.scroll_value.setText(str(value))
         self._scroll_timer.start(180)
@@ -724,11 +872,112 @@ class MainWindow(QMainWindow):
         self.smoothing_slider.setValue(self._config.pointer.smoothing)
         self.smoothing_slider.blockSignals(False)
         self.smoothing_value.setText(str(self._config.pointer.smoothing))
+        self.stabilization_slider.blockSignals(True)
+        self.stabilization_slider.setValue(self._config.pointer.stabilization)
+        self.stabilization_slider.blockSignals(False)
+        self.stabilization_value.setText(str(self._config.pointer.stabilization))
         self.scroll_slider.blockSignals(True)
         self.scroll_slider.setValue(round(self._config.gesture.scroll_gain))
         self.scroll_slider.blockSignals(False)
         self.scroll_value.setText(str(round(self._config.gesture.scroll_gain)))
         self.region_label.setText(region_text(self._config.pointer.active_region))
+
+    # ---------------------------------------------------------- acciones / guía
+    def _sync_action_controls(self) -> None:
+        actions = self._config.actions
+        self._syncing_actions = True
+        try:
+            left_index = self.left_action_combo.findData(actions.left_click.value)
+            if left_index >= 0:
+                self.left_action_combo.setCurrentIndex(left_index)
+            right_index = self.right_action_combo.findData(actions.right_click.value)
+            if right_index >= 0:
+                self.right_action_combo.setCurrentIndex(right_index)
+
+            self.drag_action_combo.clear()
+            if actions.left_click is Trigger.PINCH:
+                self.drag_action_combo.addItem("Pinza (automático)", DragMode.PINCH.value)
+                self.drag_action_combo.setEnabled(False)
+            else:
+                self.drag_action_combo.addItem("Índice plegado", DragMode.INDEX_HOLD.value)
+                self.drag_action_combo.addItem("Ninguno", DragMode.NONE.value)
+                self.drag_action_combo.setEnabled(True)
+                drag_index = self.drag_action_combo.findData(actions.drag.value)
+                if drag_index >= 0:
+                    self.drag_action_combo.setCurrentIndex(drag_index)
+        finally:
+            self._syncing_actions = False
+
+    def _apply_actions(self, actions: ActionBindings) -> None:
+        self._controller.set_actions(actions)
+        self._config = self._controller.config
+        self._sync_action_controls()
+        self._rebuild_guide()
+
+    def _on_left_action_changed(self, index: int) -> None:
+        if self._syncing_actions or index < 0:
+            return
+        data = self.left_action_combo.itemData(index)
+        if not data:
+            return
+        self._apply_actions(rebind_actions(self._config.actions, left_click=Trigger(str(data))))
+
+    def _on_right_action_changed(self, index: int) -> None:
+        if self._syncing_actions or index < 0:
+            return
+        data = self.right_action_combo.itemData(index)
+        if not data:
+            return
+        self._apply_actions(rebind_actions(self._config.actions, right_click=Trigger(str(data))))
+
+    def _on_drag_action_changed(self, index: int) -> None:
+        if self._syncing_actions or index < 0 or not self.drag_action_combo.isEnabled():
+            return
+        data = self.drag_action_combo.itemData(index)
+        if not data:
+            return
+        self._apply_actions(rebind_actions(self._config.actions, drag=DragMode(str(data))))
+
+    def _guide_entries(self) -> list[tuple[str, str, str]]:
+        actions = self._config.actions
+        left = actions.left_click
+        right = actions.right_click
+        left_hint = _TRIGGER_CLICK_HINTS[left]
+        if left is Trigger.PINCH:
+            left_hint += " · doble pinza = doble clic"
+        elif left is not Trigger.TWO_FINGER_TAP:
+            left_hint += " · doble toque = doble clic"
+        entries: list[tuple[str, str, str]] = [
+            ("☝️", "Mover puntero", "Solo el índice extendido"),
+            (_TRIGGER_ICONS[left], "Clic izquierdo", left_hint),
+        ]
+        if actions.drag is DragMode.PINCH:
+            entries.append(("🤏", "Arrastrar", "Mantén la pinza y mueve la mano"))
+        elif actions.drag is DragMode.INDEX_HOLD:
+            entries.append(("☝️", "Arrastrar", "Pliega el índice, mueve y extiéndelo"))
+        entries.extend(
+            [
+                (_TRIGGER_ICONS[right], "Clic derecho", _TRIGGER_CLICK_HINTS[right]),
+                ("🖐️", "Scroll", "Tres dedos · mueve arriba o abajo"),
+                ("✊", "Pausa / reanudar", "Puño 0,6 s para pausar · palma 0,6 s para volver"),
+            ]
+        )
+        return entries
+
+    def _rebuild_guide(self) -> None:
+        while self.guide_layout.count():
+            item = self.guide_layout.takeAt(0)
+            if item is None:
+                continue
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self._guide_rows = []
+        for icon, title, hint in self._guide_entries():
+            row = GestureRow(icon, title, hint)
+            self.guide_layout.addWidget(row)
+            self._guide_rows.append(row)
 
     # ------------------------------------------------------------------- HUD
     def _on_hud_toggled(self, checked: bool) -> None:
@@ -778,3 +1027,19 @@ class MainWindow(QMainWindow):
             self._controller.set_active_region(dialog.region)
             self._config = self._controller.config
             self.region_label.setText(region_text(dialog.region))
+
+    def _open_zone_editor(self) -> None:
+        snapshot = self._snap
+        if not snapshot.running or snapshot.loading:
+            return
+        self._controller.set_calibration_mode(True)
+        try:
+            dialog = ZoneEditorDialog(self._controller, self)
+            result = dialog.exec()
+            if result == QDialog.DialogCode.Accepted:
+                self._controller.set_active_region(dialog.region)
+                self._config = self._controller.config
+                self.region_label.setText(region_text(dialog.region))
+        finally:
+            self._controller.set_preview_region(None)
+            self._controller.set_calibration_mode(False)

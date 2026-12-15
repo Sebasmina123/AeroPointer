@@ -47,6 +47,23 @@ class Gesture(StrEnum):
     PAUSED = "paused"
 
 
+class Trigger(StrEnum):
+    """Gesto que puede disparar un clic o un arrastre."""
+
+    PINCH = "pinch"
+    VERTICAL_TAP = "vertical_tap"
+    INDEX_TAP = "index_tap"
+    TWO_FINGER_TAP = "two_finger_tap"
+
+
+class DragMode(StrEnum):
+    """Cómo se mantiene pulsado el botón izquierdo mientras se arrastra."""
+
+    PINCH = "pinch"
+    INDEX_HOLD = "index_hold"
+    NONE = "none"
+
+
 class Button(StrEnum):
     """Botón del mouse."""
 

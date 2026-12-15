@@ -12,6 +12,8 @@ from aeropointer.config import (
     load_config,
     save_config,
 )
+from aeropointer.core.gesture_engine import ActionBindings
+from aeropointer.core.types import DragMode, Trigger
 
 
 def test_defaults_are_safe() -> None:
@@ -21,15 +23,27 @@ def test_defaults_are_safe() -> None:
     assert config.camera == CameraSettings()
     assert config.pointer.active_region == (0.18, 0.14, 0.82, 0.78)
     assert config.pointer.smoothing == 50
+    assert config.pointer.stabilization == 35
     assert config.gesture == GestureSettings()
+    assert config.actions == ActionBindings(
+        left_click=Trigger.PINCH,
+        right_click=Trigger.TWO_FINGER_TAP,
+        drag=DragMode.PINCH,
+    )
 
 
 def test_save_and_load_round_trip(tmp_path: Path) -> None:
     path = tmp_path / "sub" / "config.json"
     config = AppConfig(show_hud=False)
     config.pointer.smoothing = 80
+    config.pointer.stabilization = 70
     config.pointer = config.pointer.with_region((0.1, 0.2, 0.9, 0.8))
     config.gesture = replace(config.gesture, scroll_gain=25.0)
+    config.actions = ActionBindings(
+        left_click=Trigger.VERTICAL_TAP,
+        right_click=Trigger.PINCH,
+        drag=DragMode.INDEX_HOLD,
+    )
     config.camera.width = 1920
     saved = save_config(config, path)
     assert saved == path
@@ -38,8 +52,10 @@ def test_save_and_load_round_trip(tmp_path: Path) -> None:
     loaded = load_config(path)
     assert loaded.show_hud is False
     assert loaded.pointer.smoothing == 80
+    assert loaded.pointer.stabilization == 70
     assert loaded.pointer.active_region == (0.1, 0.2, 0.9, 0.8)
     assert loaded.gesture.scroll_gain == 25.0
+    assert loaded.actions == config.actions
     assert loaded.camera.width == 1920
     assert not path.with_suffix(".json.tmp").exists()
 
@@ -74,8 +90,14 @@ def test_out_of_range_and_wrong_types_are_sanitized(tmp_path: Path) -> None:
             "active_y_max": 4,
             "smoothing": 900,
             "output_smoothing_ms": -10,
+            "stabilization": 500,
         },
         "gesture": {"pinch_enter": 0.9, "pinch_exit": 0.01, "pause_hold_ms": 5, "scroll_gain": "x"},
+        "actions": {
+            "left_click": "vertical_tap",
+            "right_click": "vertical_tap",
+            "drag": "pinch",
+        },
     }
     path.write_text(json.dumps(raw), encoding="utf-8")
     loaded = load_config(path)
@@ -83,26 +105,63 @@ def test_out_of_range_and_wrong_types_are_sanitized(tmp_path: Path) -> None:
     assert loaded.camera.width == 3840
     assert loaded.camera.height == CameraSettings().height
     assert loaded.camera.fps == 60
-    # Un ancho de zona activa demasiado pequeño se restablece a los valores por defecto.
-    # X se restablece a la zona por defecto; Y queda en el rango v?lido [0.02, 0.98].
-    assert loaded.pointer.active_region == (0.18, 0.02, 0.82, 0.98)
+    # Un ancho de zona activa demasiado pequeño se restablece a la zona por defecto.
+    # Y queda dentro del rango permitido [0, 1].
+    assert loaded.pointer.active_region == (0.18, 0.0, 0.82, 1.0)
     assert loaded.pointer.smoothing == 100
     assert loaded.pointer.output_smoothing_ms == 0
+    assert loaded.pointer.stabilization == 100
     assert loaded.gesture.pinch_enter == 0.60
     assert loaded.gesture.pinch_exit > loaded.gesture.pinch_enter
     assert loaded.gesture.pause_hold_ms == 200
     assert loaded.gesture.scroll_gain == GestureSettings().scroll_gain
+    # El clic derecho no puede compartir disparador con el izquierdo; si el
+    # izquierdo no es pinza, el arrastre con pinza pasa a índice plegado.
+    assert loaded.actions.left_click is Trigger.VERTICAL_TAP
+    assert loaded.actions.right_click is Trigger.TWO_FINGER_TAP
+    assert loaded.actions.drag is DragMode.INDEX_HOLD
+
+
+def test_invalid_actions_fall_back_to_safe_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    raw = {
+        "actions": {
+            "left_click": "desconocido",
+            "right_click": 42,
+            "drag": "volar",
+        }
+    }
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    loaded = load_config(path)
+    assert loaded.actions == ActionBindings()
 
 
 def test_pointer_settings_sanitization() -> None:
     bad = PointerSettings(active_x_min=-1, active_x_max=5, active_y_min=0.3, active_y_max=0.31)
     clean = bad.sanitized()
-    assert clean.active_x_min == 0.02
-    assert clean.active_x_max == 0.98
-    assert clean.active_region == (0.02, 0.14, 0.98, 0.78)
+    assert clean.active_x_min == 0.0
+    assert clean.active_x_max == 1.0
+    assert clean.active_region == (0.0, 0.14, 1.0, 0.78)
     with_region = clean.with_region((0.2, 0.3, 0.7, 0.8))
     assert with_region.active_region == (0.2, 0.3, 0.7, 0.8)
     assert with_region.smoothing == clean.smoothing
+    assert with_region.stabilization == clean.stabilization
+
+
+def test_pointer_region_accepts_small_zone_anywhere() -> None:
+    base = PointerSettings()
+    # Zona mínima del 5 % en la esquina inferior derecha (0 a 100 % permitido).
+    corner = base.with_region((0.95, 0.95, 1.0, 1.0)).sanitized()
+    assert corner.active_region == (0.95, 0.95, 1.0, 1.0)
+    # Zona pequeña pero válida en el centro.
+    small = base.with_region((0.4, 0.4, 0.45, 0.45)).sanitized()
+    assert small.active_region == (0.4, 0.4, 0.45, 0.45)
+    # Menos del 5 % se restablece por eje a la zona por defecto.
+    too_small = base.with_region((0.4, 0.4, 0.439, 0.6)).sanitized()
+    assert too_small.active_region == (0.18, 0.4, 0.82, 0.6)
+    # Fuera de rango se recorta a [0, 1].
+    clamped = base.with_region((-0.2, -0.5, 1.3, 1.2)).sanitized()
+    assert clamped.active_region == (0.0, 0.0, 1.0, 1.0)
 
 
 def test_camera_settings_are_clamped() -> None:

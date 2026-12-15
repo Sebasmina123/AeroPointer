@@ -61,6 +61,48 @@ def test_mapper_handles_degenerate_region() -> None:
     assert mapper.to_screen_fraction(0.5, 0.5) == (0.0, 0.0)
 
 
+def test_mapper_stabilization_suppresses_rest_jitter() -> None:
+    raw = PointerMapper(region=(0.0, 0.0, 1.0, 1.0), smoothing=50, stabilization=0)
+    stable = PointerMapper(region=(0.0, 0.0, 1.0, 1.0), smoothing=50, stabilization=60)
+    pattern = (0.0, 0.004, -0.003, 0.003, -0.004, 0.002, -0.002, 0.0)
+    raw_xs: list[float] = []
+    stable_xs: list[float] = []
+    for i in range(90):
+        offset = pattern[i % len(pattern)]
+        t = i / 30.0
+        raw_xs.append(raw.map(0.5 + offset, 0.5 + offset * 0.5, t)[0])
+        stable_xs.append(stable.map(0.5 + offset, 0.5 + offset * 0.5, t)[0])
+    raw_range = max(raw_xs[10:]) - min(raw_xs[10:])
+    stable_range = max(stable_xs[10:]) - min(stable_xs[10:])
+    assert raw_range > 0.0005
+    assert stable_range < raw_range * 0.25
+
+
+def test_mapper_stabilization_follows_movement_and_settles_exactly() -> None:
+    mapper = PointerMapper(region=(0.0, 0.0, 1.0, 1.0), smoothing=50, stabilization=80)
+    # Movimiento progresivo: debe seguir al objetivo con un retraso acotado.
+    for i in range(60):
+        x = 0.2 + 0.6 * (i / 59.0)
+        mapper.map(x, 0.5, i / 30.0)
+    followed = mapper.map(0.8, 0.5, 60 / 30.0)
+    assert followed[0] > 0.75
+    # Al quedarse quieto la señal (o la mano perfectamente estable), converge
+    # exactamente al objetivo en lugar de quedarse a una banda muerta.
+    final = (0.0, 0.0)
+    for i in range(120):
+        final = mapper.map(0.8, 0.5, 2.0 + i / 60.0)
+    assert final == pytest.approx((0.8, 0.5), abs=1e-3)
+
+
+def test_mapper_set_settings_updates_stabilization_without_reset_call() -> None:
+    mapper = PointerMapper(region=(0.0, 0.0, 1.0, 1.0), smoothing=50, stabilization=0)
+    mapper.map(0.5, 0.5, 0.0)
+    mapper.set_settings((0.0, 0.0, 1.0, 1.0), 50, 100)
+    first = mapper.map(0.5, 0.5, 0.03)
+    # Tras cambiar ajustes, la primera muestra vuelve a ser inmediata.
+    assert first == pytest.approx((0.5, 0.5))
+
+
 # ------------------------------------------------------------------ PointerOutput
 def make_output(**kwargs: object) -> tuple[PointerOutput, VirtualMouseBackend]:
     backend = VirtualMouseBackend(ScreenRect(0, 0, 1000, 500), initial_cursor=(500, 250))
@@ -178,5 +220,23 @@ def test_output_set_smoothing_changes_behaviour() -> None:
     try:
         output.set_target(0.0, 0.0)
         assert wait_until(lambda: backend.cursor_position() == (0, 0))
+    finally:
+        output.close()
+
+
+def test_button_release_does_not_jump_or_add_inertia() -> None:
+    output, backend = make_output(smooth_ms=40, rate_hz=120)
+    try:
+        output.set_target(0.2, 0.2)
+        output.button_down(Button.LEFT)
+        start = output.current_position()
+        assert start == pytest.approx((0.2, 0.2))
+        # Mientras el botón está pulsado el objetivo avanza, pero al soltarlo
+        # no debe haber un salto ni un cambio brusco de posición.
+        output.set_target(0.6, 0.6)
+        output.button_up(Button.LEFT)
+        assert output.current_position() == pytest.approx(start)
+        assert output.target_position() == pytest.approx((0.6, 0.6))
+        assert backend.cursor_position() == (round(0.2 * 999), round(0.2 * 499))
     finally:
         output.close()

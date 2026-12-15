@@ -43,7 +43,7 @@ src/aeropointer/
 │   ├── landmarks.py         HandGeometry: distancias y características de los 21 puntos
 │   ├── filters.py           One Euro Filter por eje
 │   ├── mathutil.py          clamp, lerp, distancia
-│   └── gesture_engine.py    GestureEngine + GestureSettings
+│   └── gesture_engine.py    GestureEngine + GestureSettings + ActionBindings
 ├── vision/
 │   ├── model.py             Descarga y verificación SHA-256 del modelo
 │   ├── detector.py          MediaPipeHandDetector → HandObservation | None
@@ -64,6 +64,7 @@ src/aeropointer/
     ├── widgets.py           StatusPill, ToggleSwitch, MetricTile, CameraView, GestureRow
     ├── hud.py               HUD flotante sin marco y siempre encima
     ├── calibration.py       CalibrationDialog (cuatro esquinas)
+    ├── zone_editor.py       ZoneEditorDialog + ZoneCanvas (editor manual con 8 tiradores)
     └── main_window.py       MainWindow + RuntimeBridge + bandeja del sistema
 ```
 
@@ -77,24 +78,38 @@ src/aeropointer/
 6. **Ejecución.** Cada comando se traduce en una llamada al puntero:
    - `MoveTo(x, y)` → `PointerMapper.map` → `PointerOutput.set_target`.
    - `ButtonDown/Up`, `Click`, `Scroll` → métodos equivalentes de `PointerOutput`.
-7. **Estado y vista previa.** El controlador arma un `RuntimeSnapshot` (gesto, progreso de sostenimiento, FPS, latencia, modo…) y lo publica como máximo a 20 Hz (o al momento si hay un error puntual). Cada fotograma se reduce a 640×360 y se anota con `render_preview`, que se envía a la UI.
+7. **Estado y vista previa.** El controlador arma un `RuntimeSnapshot` (gesto, progreso de sostenimiento, FPS, latencia, modo, acciones…) y lo publica como máximo a 20 Hz (o al momento si hay un error puntual). Cada fotograma se reduce a 640×360 y se anota con `render_preview`, que se envía a la UI. Si hay una zona provisional de vista previa (`set_preview_region`), la instantánea y la superposición usan esa zona sin modificar la configuración persistida ni el mapeo real.
 
 ## El motor de gestos
 
-`GestureEngine` es una máquina de estados determinista que solo depende del tiempo y de las características de la mano. Su prioridad por fotograma es:
+`GestureEngine` es una máquina de estados determinista que solo depende del tiempo y de las características de la mano. Los disparadores de clic están desacoplados de las acciones mediante `ActionBindings(left_click, right_click, drag)`:
 
-1. **Sin mano** → si había un botón pulsado se emite `ButtonUp(LEFT)` y se olvida la actividad. Al readquirir la mano se activa una supresión temporal de pinza: si la mano aparece con la pinza cerrada, hay que abrirla una vez antes de poder hacer clic.
+- `Trigger` puede ser `PINCH`, `VERTICAL_TAP`, `INDEX_TAP` o `TWO_FINGER_TAP`; `DragMode` puede ser `PINCH`, `INDEX_HOLD` o `NONE`.
+- `sanitized()` garantiza que clic izquierdo y derecho no compartan disparador, que con clic izquierdo de pinza el arrastre sea siempre con pinza, y que con clic izquierdo de toque el arrastre solo pueda ser `INDEX_HOLD` o `NONE`.
+- `rebind_actions()` aplica un cambio de la interfaz intercambiando los disparadores en conflicto antes de sanear.
+- `set_actions()` cancela la actividad en curso, libera los botones lógicos que el motor tuviera pulsados (el controlador llama además a `PointerOutput.release_all()`) y suprime la pinza si la mano estaba cerrada para no disparar un clic accidental.
+
+Su prioridad por fotograma es:
+
+1. **Sin mano** → si había un botón pulsado se emite su `ButtonUp` y se olvida la actividad. Al readquirir la mano se activa una supresión temporal de pinza: si la mano aparece con la pinza cerrada, hay que abrirla una vez antes de poder hacer clic.
 2. **En pausa** → solo se evalúa la palma mantenida (`resume_hold_ms`, 600 ms). Cualquier otro gesto se ignora y el resultado es `Gesture.PAUSED`.
-3. **Pinza (pendiente / pulsada)** → tiene prioridad sobre el resto de gestos.
+3. **Pinza (pendiente / pulsada)** → si la pinza está asignada a un clic o hay un botón pulsado, tiene prioridad sobre el resto de gestos.
    - Se entra en `pending` cuando la relación de pinza baja de `pinch_enter` (0,28).
-   - Si se mantiene al menos `pinch_debounce_ms` (45 ms), se emite `ButtonDown(LEFT)`. Si se abre antes, se descarta como ruido y se aplica `pinch_release_cooldown_ms` (70 ms).
-   - Para salir hay que superar `pinch_exit` (0,42) (histéresis) y se emite `ButtonUp(LEFT)`.
-   - Mientras el botón está pulsado, los movimientos menores que `drag_threshold` se ignoran (permite hacer clic sin arrastrar); al superarlo se emite `MoveTo` y el gesto pasa a `Gesture.DRAG`.
+   - Si se mantiene al menos `pinch_debounce_ms` (45 ms), se emite `ButtonDown` del botón asignado. Si se abre antes, se descarta como ruido y se aplica `pinch_release_cooldown_ms` (70 ms).
+   - Para salir hay que superar `pinch_exit` (0,42) (histéresis) y se emite `ButtonUp` del mismo botón.
+   - Si el arrastre es `DragMode.PINCH`, los movimientos menores que `drag_threshold` se ignoran (permite hacer clic sin arrastrar); al superarlo se emite `MoveTo` y el gesto pasa a `Gesture.DRAG`.
    - El doble clic surge de forma natural: dos pinzas seguidas producen dos ciclos completos down/up, que Windows interpreta como doble clic.
-4. **Puño mantenido para pausar** → si el puño se mantiene `pause_hold_ms` (600 ms), se emite `HoldAction.PAUSE` y se informa del progreso. La palma nunca pausa.
-5. **Toque con dos dedos (clic derecho)** → exige la secuencia completa: índice y medio extendidos (`two`), cierre (ambos dedos recogidos durante al menos `right_tap_down_min_ms` y como máximo `right_tap_down_max_ms`) y apertura de nuevo. Si el cierre se prolonga, el puño acaba pausando en lugar de hacer clic. Tras el clic hay un enfriamiento (`right_tap_cooldown_ms`).
-6. **Scroll con tres dedos** → el desplazamiento vertical de la mano se convierte en fracciones de muesca de rueda (`scroll_gain` muescas por altura de fotograma); las fracciones se acumulan y solo se emiten `Scroll` enteros. El gesto de dos dedos funciona como «embrague»: congela el puntero para no moverlo mientras se prepara el clic derecho.
-7. **Movimiento** → con el índice extendido se emite `MoveTo` con la punta del índice. Otras poses devuelven `Gesture.NEUTRAL` sin comandos.
+4. **Toque de índice e índice plegado** → se evalúa si `INDEX_TAP` está asignado a un clic o si `drag` es `INDEX_HOLD`.
+   - La pose de partida es «apuntar» (`is_point`). Al plegar el índice se guarda el punto de apuntado y se entra en fase `down`.
+   - Si el índice se extiende entre `index_tap_down_min_ms` (28 ms) y `index_tap_down_max_ms` (320 ms), se emite `MoveTo(punto_guardado)` + `Click` del botón asignado a `INDEX_TAP` (si lo hay) y se aplica `index_tap_cooldown_ms` (140 ms).
+   - Con `drag = INDEX_HOLD`, si el índice plegado se desplaza más de `drag_threshold`, se emite `MoveTo(ancla)` + `ButtonDown(LEFT)` y se arrastra con el desplazamiento relativo del índice plegado; al extenderlo se emite `ButtonUp(LEFT)` + `MoveTo` a la nueva punta. Perder la mano, pausar o cambiar acciones suelta el botón.
+   - Mantener el índice plegado `pause_hold_ms` (600 ms) pausa. Mientras dura la ventana de toque (`index_tap_down_max_ms`) no se muestra la barra de pausa para que no parpadee en cada clic.
+   - Entrar en cuadro ya con el índice plegado o reanudar en esa pose no dispara clic porque la fase de plegado solo se arma desde `is_point`.
+5. **Puño mantenido para pausar** → si el puño se mantiene `pause_hold_ms` (600 ms), se emite `HoldAction.PAUSE` y se informa del progreso. La palma nunca pausa.
+6. **Toque con dos dedos** → si `TWO_FINGER_TAP` está asignado a un clic, exige la secuencia completa: índice y medio extendidos (`two`), cierre (ambos dedos recogidos durante al menos `right_tap_down_min_ms` y como máximo `right_tap_down_max_ms`) y apertura de nuevo. Si el cierre se prolonga, el puño acaba pausando en lugar de hacer clic. Tras el clic hay un enfriamiento (`right_tap_cooldown_ms`).
+7. **Scroll con tres dedos** → el desplazamiento vertical de la mano se convierte en fracciones de muesca de rueda (`scroll_gain` muescas por altura de fotograma); las fracciones se acumulan y solo se emiten `Scroll` enteros. El gesto de dos dedos funciona como «embrague»: congela el puntero para no moverlo mientras se prepara el clic.
+8. **Toque vertical** → si `VERTICAL_TAP` está asignado a un clic, desde «apuntar» se sigue un ancla móvil. Cuando el índice baja más de `vertical_tap_distance` (0,055) se entra en fase `down` y se congela el puntero (se devuelve `Gesture.MOVE` sin comandos). Si el dedo vuelve a menos de `vertical_tap_return_margin` (0,018) del ancla antes de `vertical_tap_max_ms` (550 ms) y sin superar `vertical_tap_max_distance` (0,24), se emite `MoveTo(ancla)` + `Click` del botón asignado y se aplica `vertical_tap_cooldown_ms` (180 ms). Si baja demasiado, tarda demasiado o cambia de pose, se interpreta como movimiento normal y se reanuda el puntero. Una bajada detenida ~0,18 s también fija un ancla nueva para no confundir el reposo con un toque.
+9. **Movimiento** → con el índice extendido se emite `MoveTo` con la punta del índice. Otras poses devuelven `Gesture.NEUTRAL` sin comandos.
 
 `GestureSettings` es un `dataclass` congelado con todos los umbrales; `sanitized()` garantiza que la histéresis sea coherente y que los tiempos estén en rangos seguros. El motor expone además `force_pause(now)` (devuelve los comandos necesarios para soltar botones) y `force_resume(now)`, que usan el botón de pausa, el atajo global y la calibración. Ambos son idempotentes y `force_resume` mantiene la supresión de pinza si la mano estaba cerrada.
 
@@ -102,15 +117,18 @@ src/aeropointer/
 
 ### PointerMapper
 
-- Recorta la posición del índice a la **zona activa** `(x0, y0, x1, y1)` expresada en coordenadas normalizadas de la imagen y la reescala a `[0, 1]`.
-- Suaviza cada eje con un **One Euro Filter**: con `smoothing = 0` el filtro es muy reactivo (`min_cutoff=2.6`, `beta=5.0`); con `smoothing = 100` prima la estabilidad (`min_cutoff=0.65`, `beta=1.2`).
+- Recorta la posición del índice a la **zona activa** `(x0, y0, x1, y1)` expresada en coordenadas normalizadas de la imagen y la reescala a `[0, 1]`. La zona admite cualquier valor en `[0, 1]` por eje y un mínimo de `MIN_REGION_SPAN = 0.05` por lado; `sanitize_region()` recorta al rango y restablece el eje afectado a la zona por defecto si queda por debajo del mínimo.
+- Suaviza cada eje con un **One Euro Filter**: con `smoothing = 0` el filtro es reactivo (`min_cutoff=2.0`, `beta=7.5`); con `smoothing = 100` prima la estabilidad (`min_cutoff=0.55`, `beta=2.0`), con `d_cutoff=1.0`.
+- Aplica una segunda etapa de **estabilización** (`stabilization`, 0–100, 35 por defecto): una banda muerta radial de `MAX_DEADBAND * (stabilization / 100)` con `MAX_DEADBAND = 0.012` que ignora micro-temblores en reposo. Si el movimiento filtrado supera la banda, el cursor sigue la señal filtrada sin retraso añadido. Cuando la señal cruda es idéntica durante al menos dos fotogramas seguidos, se sigue la señal filtrada para converger al píxel exacto en lugar de quedarse en el borde de la banda.
+- El controlador pasa `config.pointer.stabilization` al crear el `PointerMapper` y lo actualiza en caliente con `set_settings(region, smoothing, stabilization)`. El valor por defecto del constructor de `PointerMapper` es `0` para mantener las pruebas de mapeo exactas.
 - `reset()` hace que la siguiente muestra sea inmediata (útil tras pausar o calibrar).
 
 ### PointerOutput
 
 - Corre un hilo propio a 120 Hz que interpola la posición actual hacia el objetivo con una constante de tiempo `smooth_ms` (14 ms por defecto): `alpha = 1 - exp(-dt / tau)`.
-- Los botones, el clic y la rueda se ejecutan de inmediato; antes de pulsar o hacer clic, el cursor se «ajusta» al objetivo para que el clic caiga exactamente donde apunta la mano.
+- Los botones, el clic y la rueda se ejecutan de inmediato; antes de pulsar o hacer clic, el cursor se «ajusta» al objetivo para que el clic caiga exactamente donde apunta la mano. Al soltar un botón (`button_up`) no se ajusta ni se añade inercia: el cursor continúa suavemente desde donde estaba.
 - Todo el acceso al backend está serializado con un `RLock`: el movimiento interpolado y los botones nunca se pisan.
+- `release_all()` libera todos los botones del backend; el controlador lo invoca al pausar, al cambiar las acciones en caliente, durante la calibración/edición de zona y al cerrar.
 - `replace_backend(backend)` detiene el hilo, libera y cierra el backend anterior, cambia al nuevo, recoloca la posición actual en el cursor real de ese backend y rearranca. Así se alterna entre simulación y control real sin reiniciar la cámara.
 - Los errores del backend no matan el hilo: se contabilizan y se exponen en `PointerOutput.error`, que acaba en `RuntimeSnapshot.error`.
 
@@ -135,7 +153,8 @@ src/aeropointer/
 Puntos clave:
 
 - El worker y la UI comparten un `RLock` en el controlador para la configuración, la instantánea, la sonda de calibración y las órdenes de pausa. Las operaciones de pausa se encolan y las aplica el worker en su siguiente fotograma; además, `toggle_pause`/`set_paused(True)` liberan botones de forma síncrona como red de seguridad.
-- `set_calibration_mode(True)` hace que el worker pause el motor (guardando si ya estaba en pausa) y descarte órdenes de pausa pendientes. Al salir, solo reanuda si antes no estaba pausado. La UI obtiene la posición del índice mediante `get_probe()`.
+- `set_calibration_mode(True)` hace que el worker pause el motor (guardando si ya estaba en pausa) y descarte órdenes de pausa pendientes. Al salir, solo reanuda si antes no estaba pausado. La UI obtiene la posición del índice mediante `get_probe()`. El asistente de calibración y el editor de zona usan este modo; el editor muestra una zona provisional con `set_preview_region()` que afecta a la instantánea y a la superposición, pero no al `PointerMapper` ni a la configuración guardada.
+- Los cambios de configuración en caliente (`set_smoothing`, `set_stabilization`, `set_active_region`, `set_actions`, etc.) se acumulan en `_settings_dirty` y el worker toma una copia bajo lock. Al aplicar acciones nuevas, si cambian, llama a `engine.set_actions()` y a `output.release_all()` para no dejar ningún botón pulsado.
 - Al pausar, liberar o cerrar se llama a `release_all()` en el backend, que envía los eventos de subida de todos los botones aunque no consten pulsados.
 - `stop()` es idempotente y `shutdown()` se invoca tanto desde `aboutToQuit` como al cerrar la ventana principal.
 
@@ -144,34 +163,35 @@ Puntos clave:
 - **Arranque simulado.** `AppConfig.sanitized()` y `_config_to_dict()` fuerzan `start_in_simulation = True`; `load_config` ignora cualquier otro valor guardado. El toggle «Control real» solo vive en memoria y en la UI.
 - **Confirmación explícita.** Activar el control real abre un `QMessageBox` que explica las consecuencias y recuerda el atajo de emergencia. Si el backend real falla, el controlador revierte a simulación y muestra el error.
 - **Pinza suprimida al readquirir.** Evita clics al entrar en cuadro o al reanudar con la mano cerrada.
-- **Pérdida de mano.** `GestureEngine._handle_no_hand` emite `ButtonUp(LEFT)` si había una pinza pulsada; el clic derecho y el scroll no dejan estado pulsado.
-- **Calibración aislada.** Durante el asistente, el motor está forzado a pausa, los botones liberados y la palma no reanuda. El asistente solo acepta la punta del índice con el índice extendido (`is_point`), exige estabilidad (dispersión máxima 7 % de la vista) y una zona mínima del 25 % de ancho y alto.
+- **Pérdida de mano.** `GestureEngine._handle_no_hand` emite el `ButtonUp` correspondiente si había una pinza o un arrastre con índice plegado pulsados; el clic derecho y el scroll no dejan estado pulsado.
+- **Calibración y edición aisladas.** Durante el asistente y el editor, el motor está forzado a pausa, los botones liberados y la palma no reanuda. El asistente solo acepta la punta del índice con el índice extendido (`is_point`), exige estabilidad (dispersión máxima 7 % de la vista) y una zona mínima del 5 % de ancho y alto; la distancia mínima para pasar de una esquina a otra (`MOVE_AWAY_DISTANCE = 0.03`) es menor que ese mínimo para poder calibrar zonas del 5 %. El editor valida el mínimo de 5 % en sus 8 tiradores y en los campos X1/X2/Y1/Y2, permite colocar la zona en 0–100 % y solo persiste al pulsar «Aplicar zona»; «Cancelar» restaura la zona anterior.
 - **Configuración a prueba de errores.** Carga tolerante a JSON corrupto, tipos incorrectos o valores fuera de rango, y escritura atómica mediante archivo temporal + `os.replace`.
 - **Modelo verificado.** `ensure_model()` descarga a un archivo temporal, comprueba el SHA-256 y solo entonces lo mueve a su destino. Si el archivo existente no coincide, se reemplaza.
 
 ## Interfaz
 
 - **Tema** (`theme.py`): paleta oscura con acento turquesa, hoja de estilos Qt y un icono de aplicación dibujado con `QPainter` (sin binarios externos).
-- **MainWindow**: cabecera con estado, vista de cámara con esquinas redondeadas, tira de gesto actual con barra de sostenimiento, tres métricas (FPS, inferencia, salida), y columna derecha con control del mouse, ajustes, calibración y guía de gestos. El cierre se minimiza a la bandeja si está disponible.
-- **HUD**: ventana `Tool | FramelessWindowHint | WindowStaysOnTopHint` con translucidez, vista previa, gesto actual y barra de sostenimiento. Se arrastra con `startSystemMove()`. Se reposiciona en la esquina superior derecha del área útil.
-- **CalibrationDialog**: máquina de pasos con periodo de gracia de 1,2 s, captura la mediana de las muestras estables durante 0,65 s por esquina y calcula la zona activa a partir de las cuatro esquinas (arriba-izquierda, arriba-derecha, abajo-derecha, abajo-izquierda). Rechaza zonas demasiado pequeñas y muestra qué hacer en cada momento.
-- **Presentación** (`presentation.py`): funciones puras que traducen `RuntimeSnapshot` a títulos, ayudas y tonos. Se prueban sin Qt.
+- **MainWindow**: cabecera con estado, vista de cámara con esquinas redondeadas, tira de gesto actual con barra de sostenimiento, tres métricas (FPS, inferencia, salida), aviso discreto si la cámara baja de 15 FPS, y columna derecha con control del mouse, tarjeta **Acciones** (tres `QComboBox`: clic izquierdo, clic derecho y arrastre, con intercambio automático de disparadores en conflicto y arrastre dinámico según el clic izquierdo), ajustes (**Estabilización**, **Suavizado**, **Velocidad de scroll**), botones **Calibrar zona**, **Editar zona** y **Restablecer**, y guía de gestos dinámica que se reconstruye según las acciones. El cierre se minimiza a la bandeja si está disponible.
+- **HUD**: ventana `Tool | FramelessWindowHint | WindowStaysOnTopHint` con translucidez, vista previa, gesto actual y barra de sostenimiento; los textos salen de `presentation.gesture_display()` y se adaptan a las acciones configuradas. Se arrastra con `startSystemMove()`. Se reposiciona en la esquina superior derecha del área útil.
+- **CalibrationDialog**: máquina de pasos con periodo de gracia de 1,2 s, captura la mediana de las muestras estables durante 0,65 s por esquina y calcula la zona activa a partir de las cuatro esquinas (arriba-izquierda, arriba-derecha, abajo-derecha, abajo-izquierda). Rechaza zonas menores del 5 % y muestra qué hacer en cada momento.
+- **ZoneEditorDialog / ZoneCanvas** (`zone_editor.py`): diálogo modal con vista grande. Muestra la última imagen de la cámara con `KeepAspectRatio`, exterior oscurecido, rectángulo de zona y 8 tiradores (4 esquinas y 4 lados). Permite arrastrar tiradores, mover toda la zona desde dentro y editar X1/X2/Y1/Y2 en % con `QDoubleSpinBox`; mantiene el mínimo del 5 % y los límites 0–100 %. Cada cambio actualiza etiquetas, aviso de zona pequeña y la vista previa provisional del controlador; «Restablecer» vuelve a la zona por defecto, «Aplicar zona» acepta y «Cancelar» restaura la anterior. En `done()` limpia la vista previa provisional.
+- **Presentación** (`presentation.py`): funciones puras que traducen `RuntimeSnapshot` a títulos, ayudas y tonos según el gesto y las acciones configuradas; `region_text()` incluye el tamaño de la zona y avisa si es pequeña. Se prueban sin Qt.
 - **Accesibilidad de uso**: el atajo de emergencia aparece en el pie de la ventana, en el HUD y en el aviso de confirmación.
 
 ## Pruebas
 
 | Archivo | Qué cubre |
 | :--- | :--- |
-| `tests/test_gesture_engine.py` | Movimiento, pinza (antirrebote, histéresis, ruido), arrastre, doble pinza, clic derecho, scroll, pausa/reanudación, pérdida de mano, supresión, ajustes. |
+| `tests/test_gesture_engine.py` | Movimiento, pinza (antirrebote, histéresis, ruido), arrastre, doble pinza, clic derecho, scroll, pausa/reanudación, pérdida de mano, supresión, ajustes, `ActionBindings`/`rebind_actions`/`set_actions`, toque vertical, toque de índice, arrastre con índice plegado. |
 | `tests/test_landmarks.py` | Características de la geometría de la mano con poses sintéticas. |
 | `tests/test_filters.py` | One Euro Filter: estabilidad, seguimiento y reinicio. |
-| `tests/test_pointer.py` | Mapeo de zona, suavizado, interpolación, botones, scroll, cambio de backend. |
-| `tests/test_config.py` | Valores seguros, saneado, guardado atómico, nunca persistir el control real. |
+| `tests/test_pointer.py` | Mapeo de zona, suavizado, estabilización (menos temblor, seguimiento y convergencia), interpolación, botones sin saltos al soltar, scroll, cambio de backend. |
+| `tests/test_config.py` | Valores seguros, saneado (zona 0–1 con mínimo 5 %, acciones, estabilización), guardado atómico, nunca persistir el control real. |
 | `tests/test_model.py` | Descarga, verificación de hash, archivos corruptos, errores. |
 | `tests/test_platform.py` | Backend virtual, sondeo de atajo, conversión absoluta de Windows. |
-| `tests/test_controller.py` | Orquestación completa con cámara/detector/backend falsos: simulación, cambio a real, atajo, calibración, errores, ajustes en vivo. |
-| `tests/test_ui.py` | Tema, HUD, MainWindow, flujo del interruptor real, asistente de calibración (con reloj simulado), en modo `offscreen`. |
-| `tests/test_presentation.py` | Textos y tonos de estado, superposición de la vista previa. |
+| `tests/test_controller.py` | Orquestación completa con cámara/detector/backend falsos: simulación, cambio a real, atajo, calibración, errores, ajustes en vivo, estabilización y acciones persistentes, región provisional de vista previa, cambio de acciones con liberación de botones. |
+| `tests/test_ui.py` | Tema, HUD, MainWindow, flujo del interruptor real, combos de acciones y guía dinámica, aviso de FPS, asistente de calibración (con reloj simulado), editor de zona con tiradores/campos/vista previa/restablecer/cancelar, en modo `offscreen`. |
+| `tests/test_presentation.py` | Textos y tonos de estado, ayudas según acciones, tamaño y aviso de zona pequeña, superposición de la vista previa. |
 | `tests/test_cli.py` | Enrutado de comandos, `--version`, descarga y diagnóstico. |
 
 La cobertura se ejecuta con `uv run pytest --cov=aeropointer --cov-report=term-missing`.

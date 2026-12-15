@@ -93,6 +93,7 @@ def build_stylesheet() -> str:
         border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 600; color: #C9D8E8;
     }}
     QLabel[role="errorText"] {{ font-size: 12px; color: #FF98A3; }}
+    QLabel[role="warning"] {{ font-size: 11px; color: #FFC570; }}
     QLabel[role="hudTitle"] {{ font-size: 12px; font-weight: 700; color: #DCE8F5; }}
     QLabel[role="hudGesture"] {{ font-size: 18px; font-weight: 700; color: {TEXT}; }}
     QLabel[role="hudHint"] {{ font-size: 11px; color: {MUTED}; }}
@@ -155,6 +156,29 @@ def build_stylesheet() -> str:
         min-height: 22px; max-height: 22px;
     }}
     QPushButton#hudClose:hover {{ background: #223247; color: #FFFFFF; }}
+
+    QComboBox, QDoubleSpinBox {{
+        background: #131E2A; border: 1px solid #2B3D52; border-radius: 8px;
+        padding: 6px 10px; color: {TEXT}; min-height: 20px;
+        selection-background-color: #1E4B46; selection-color: {TEXT};
+    }}
+    QComboBox:hover, QDoubleSpinBox:hover {{ border-color: #3A506B; }}
+    QComboBox:focus, QDoubleSpinBox:focus {{ border-color: {ACCENT}; }}
+    QComboBox:disabled, QDoubleSpinBox:disabled {{
+        background: #111A24; border-color: #1C2836; color: #6C7F95;
+    }}
+    QComboBox::drop-down {{ border: none; width: 24px; }}
+    QComboBox QAbstractItemView {{
+        background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 8px;
+        color: {TEXT}; outline: 0; padding: 4px;
+        selection-background-color: #1E4B46; selection-color: {TEXT};
+    }}
+    QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
+        background: #1A2635; border: none; width: 18px;
+    }}
+    QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{
+        background: #223247;
+    }}
 
     QSlider {{ min-height: 22px; }}
     QSlider::groove:horizontal {{

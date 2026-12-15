@@ -13,14 +13,21 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from aeropointer.config import AppConfig, CameraSettings, config_path, load_config, save_config
-from aeropointer.core.gesture_engine import GestureEngine
+from aeropointer.config import (
+    DEFAULT_STABILIZATION,
+    AppConfig,
+    CameraSettings,
+    config_path,
+    load_config,
+    save_config,
+)
+from aeropointer.core.gesture_engine import ActionBindings, GestureEngine
 from aeropointer.core.landmarks import HandGeometry
 from aeropointer.core.types import (
     ButtonDown,
@@ -83,6 +90,7 @@ class RuntimeSnapshot:
     pointer_norm: tuple[float, float] = (0.5, 0.5)
     active_region: ActiveRegion = DEFAULT_REGION
     dragging: bool = False
+    actions: ActionBindings = field(default_factory=ActionBindings)
 
     @property
     def mode(self) -> str:
@@ -116,6 +124,7 @@ class RuntimeController:
         self._config_file = config_file or config_path()
         self._desired_simulated = self._config.start_in_simulation
         self._calibrating = False
+        self._preview_region: ActiveRegion | None = None
         self._pause_ops: deque[str] = deque()
         self._settings_dirty = False
         self._probe = CalibrationProbe()
@@ -133,6 +142,7 @@ class RuntimeController:
             notice="Iniciando…",
             simulated=self._desired_simulated,
             active_region=self._config.pointer.active_region,
+            actions=self._config.actions,
         )
         self._last_progress_emit = 0.0
 
@@ -250,6 +260,11 @@ class RuntimeController:
         config.pointer.smoothing = int(smoothing)
         self._commit(config)
 
+    def set_stabilization(self, stabilization: int) -> None:
+        config = self.config
+        config.pointer.stabilization = int(stabilization)
+        self._commit(config)
+
     def set_scroll_gain(self, gain: float) -> None:
         config = self.config
         config.gesture = replace(config.gesture, scroll_gain=float(gain))
@@ -258,6 +273,22 @@ class RuntimeController:
     def set_active_region(self, region: ActiveRegion) -> None:
         config = self.config
         config.pointer = config.pointer.with_region(region).sanitized()
+        with self._lock:
+            self._preview_region = None
+        self._commit(config)
+
+    def set_preview_region(self, region: ActiveRegion | None) -> None:
+        """Muestra una zona provisional en la vista previa sin guardarla."""
+        with self._lock:
+            if region is None:
+                self._preview_region = None
+            else:
+                clean = self.config.pointer.with_region(region).active_region
+                self._preview_region = clean
+
+    def set_actions(self, actions: ActionBindings) -> None:
+        config = self.config
+        config.actions = actions.sanitized()
         self._commit(config)
 
     def set_show_hud(self, show: bool) -> None:
@@ -269,6 +300,7 @@ class RuntimeController:
         config = self.config
         config.pointer = config.pointer.with_region(DEFAULT_REGION)
         config.pointer.smoothing = 50
+        config.pointer.stabilization = DEFAULT_STABILIZATION
         config.gesture = replace(config.gesture, scroll_gain=18.0)
         self._commit(config)
 
@@ -294,12 +326,14 @@ class RuntimeController:
     def _loading_snapshot(self, notice: str) -> RuntimeSnapshot:
         with self._lock:
             simulated = self._desired_simulated
-            region = self._config.pointer.active_region
+            region = self._preview_region or self._config.pointer.active_region
+            actions = self._config.actions
         return RuntimeSnapshot(
             loading=True,
             notice=notice,
             simulated=simulated,
             active_region=region,
+            actions=actions,
         )
 
     def _on_model_progress(self, received: int, total: int) -> None:
@@ -342,8 +376,10 @@ class RuntimeController:
             with self._lock:
                 self._output = output
 
-            engine = GestureEngine(config.gesture)
-            mapper = PointerMapper(region, config.pointer.smoothing)
+            engine = GestureEngine(config.gesture, config.actions)
+            mapper = PointerMapper(
+                region, config.pointer.smoothing, config.pointer.stabilization
+            )
 
             fps = 0.0
             inference_ms = 0.0
@@ -364,6 +400,7 @@ class RuntimeController:
                 paused=engine.paused,
                 active_region=region,
                 pointer_norm=output.current_position(),
+                actions=engine.actions,
             )
             last_snapshot_emit = time.monotonic()
             self._publish(ready)
@@ -406,8 +443,18 @@ class RuntimeController:
                 updated = self._take_settings_update()
                 if updated is not None:
                     new_cfg, region = updated
+                    previous_actions = engine.actions
                     engine.set_settings(new_cfg.gesture)
-                    mapper.set_settings(region, new_cfg.pointer.smoothing)
+                    engine.set_actions(new_cfg.actions)
+                    if previous_actions != engine.actions:
+                        # El motor canceló pinza/arrastre en curso; liberamos
+                        # también el botón físico para no dejarlo pulsado.
+                        output.release_all()
+                    mapper.set_settings(
+                        region,
+                        new_cfg.pointer.smoothing,
+                        new_cfg.pointer.stabilization,
+                    )
                     output.set_smoothing(new_cfg.pointer.output_smoothing_ms)
 
                 # Cambio entre simulación y control real.
@@ -489,6 +536,7 @@ class RuntimeController:
                     pointer_norm=output.current_position(),
                     active_region=current_region,
                     dragging=result.dragging,
+                    actions=engine.actions,
                 )
                 with self._lock:
                     self._snapshot = snapshot
@@ -549,7 +597,8 @@ class RuntimeController:
             base = self.latest_snapshot()
             with self._lock:
                 simulated_now = self._desired_simulated
-                region_now = self._config.pointer.active_region
+                region_now = self._preview_region or self._config.pointer.active_region
+                actions_now = self._config.actions
             final = replace(
                 base,
                 running=False,
@@ -567,6 +616,7 @@ class RuntimeController:
                 scroll_direction=0,
                 active_region=region_now,
                 dragging=False,
+                actions=actions_now,
             )
             self._publish(final)
 
@@ -577,7 +627,7 @@ class RuntimeController:
 
     def _current_region(self) -> ActiveRegion:
         with self._lock:
-            return self._config.pointer.active_region
+            return self._preview_region or self._config.pointer.active_region
 
     def _take_settings_update(self) -> tuple[AppConfig, ActiveRegion] | None:
         with self._lock:

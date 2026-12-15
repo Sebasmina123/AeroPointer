@@ -3,18 +3,46 @@
 from __future__ import annotations
 
 import json
+import math
 import os
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
 from platformdirs import user_config_dir, user_data_dir
 
-from aeropointer.core.gesture_engine import GestureSettings
+from aeropointer.core.gesture_engine import ActionBindings, GestureSettings
 from aeropointer.core.mathutil import clamp
+from aeropointer.core.types import DragMode, Trigger
 
 APP_NAME = "AeroPointer"
 SCHEMA_VERSION = 1
+
+# Límites de la zona activa. Ahora puede colocarse en cualquier parte del
+# encuadre y ser mucho más pequeña para reducir el recorrido de la mano.
+DEFAULT_ACTIVE_REGION: tuple[float, float, float, float] = (0.18, 0.14, 0.82, 0.78)
+MIN_REGION_SPAN = 0.05
+DEFAULT_STABILIZATION = 35
+
+
+def sanitize_region(region: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    """Recorta la zona a [0, 1] y restablece por eje si es demasiado pequeña."""
+    raw = (region[0], region[1], region[2], region[3])
+    clean: list[float] = []
+    for value, default in zip(raw, DEFAULT_ACTIVE_REGION, strict=True):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            number = default
+        if not math.isfinite(number):
+            number = default
+        clean.append(round(clamp(number, 0.0, 1.0), 4))
+    x0, y0, x1, y1 = clean
+    if x1 - x0 < MIN_REGION_SPAN - 1e-9:
+        x0, x1 = DEFAULT_ACTIVE_REGION[0], DEFAULT_ACTIVE_REGION[2]
+    if y1 - y0 < MIN_REGION_SPAN - 1e-9:
+        y0, y1 = DEFAULT_ACTIVE_REGION[1], DEFAULT_ACTIVE_REGION[3]
+    return (x0, y0, x1, y1)
 
 
 @dataclass(slots=True)
@@ -35,7 +63,7 @@ class CameraSettings:
 
 @dataclass(slots=True)
 class PointerSettings:
-    """Zona activa de la mano y suavizado del puntero."""
+    """Zona activa de la mano, estabilización y suavizado del puntero."""
 
     active_x_min: float = 0.18
     active_x_max: float = 0.82
@@ -43,38 +71,32 @@ class PointerSettings:
     active_y_max: float = 0.78
     smoothing: int = 50
     output_smoothing_ms: int = 14
+    stabilization: int = DEFAULT_STABILIZATION
 
     @property
     def active_region(self) -> tuple[float, float, float, float]:
         return (self.active_x_min, self.active_y_min, self.active_x_max, self.active_y_max)
 
     def with_region(self, region: tuple[float, float, float, float]) -> PointerSettings:
-        x_min, y_min, x_max, y_max = region
-        return PointerSettings(
+        x_min, y_min, x_max, y_max = sanitize_region(region)
+        return replace(
+            self,
             active_x_min=x_min,
             active_y_min=y_min,
             active_x_max=x_max,
             active_y_max=y_max,
-            smoothing=self.smoothing,
-            output_smoothing_ms=self.output_smoothing_ms,
         )
 
     def sanitized(self) -> PointerSettings:
-        x0 = clamp(float(self.active_x_min), 0.02, 0.90)
-        x1 = clamp(float(self.active_x_max), 0.10, 0.98)
-        y0 = clamp(float(self.active_y_min), 0.02, 0.90)
-        y1 = clamp(float(self.active_y_max), 0.10, 0.98)
-        if x1 - x0 < 0.15:
-            x0, x1 = 0.18, 0.82
-        if y1 - y0 < 0.15:
-            y0, y1 = 0.14, 0.78
+        x0, y0, x1, y1 = sanitize_region(self.active_region)
         return PointerSettings(
-            active_x_min=round(x0, 4),
-            active_x_max=round(x1, 4),
-            active_y_min=round(y0, 4),
-            active_y_max=round(y1, 4),
+            active_x_min=x0,
+            active_x_max=x1,
+            active_y_min=y0,
+            active_y_max=y1,
             smoothing=int(clamp(self.smoothing, 0, 100)),
             output_smoothing_ms=int(clamp(self.output_smoothing_ms, 0, 80)),
+            stabilization=int(clamp(self.stabilization, 0, 100)),
         )
 
 
@@ -86,6 +108,7 @@ class AppConfig:
     camera: CameraSettings = field(default_factory=CameraSettings)
     pointer: PointerSettings = field(default_factory=PointerSettings)
     gesture: GestureSettings = field(default_factory=GestureSettings)
+    actions: ActionBindings = field(default_factory=ActionBindings)
 
     def sanitized(self) -> AppConfig:
         return AppConfig(
@@ -95,6 +118,7 @@ class AppConfig:
             camera=self.camera.sanitized(),
             pointer=self.pointer.sanitized(),
             gesture=self.gesture.sanitized(),
+            actions=self.actions.sanitized(),
         )
 
 
@@ -130,9 +154,15 @@ def _config_to_dict(config: AppConfig) -> dict[str, Any]:
             "active_y_max": config.pointer.active_y_max,
             "smoothing": config.pointer.smoothing,
             "output_smoothing_ms": config.pointer.output_smoothing_ms,
+            "stabilization": config.pointer.stabilization,
         },
         "gesture": {
             f.name: getattr(config.gesture, f.name) for f in fields(GestureSettings)
+        },
+        "actions": {
+            "left_click": config.actions.left_click.value,
+            "right_click": config.actions.right_click.value,
+            "drag": config.actions.drag.value,
         },
     }
 
@@ -142,7 +172,7 @@ def _clamp_number(value: Any, low: float, high: float, default: float) -> float:
         number = float(value)
     except (TypeError, ValueError):
         return default
-    if number != number:  # NaN
+    if not math.isfinite(number):  # NaN o infinito
         return default
     return clamp(number, low, high)
 
@@ -158,6 +188,15 @@ def _clamp_int(value: Any, low: int, high: int, default: int) -> int:
 def _dict_section(raw: dict[str, Any], key: str) -> dict[str, Any]:
     value = raw.get(key)
     return value if isinstance(value, dict) else {}
+
+
+def _parse_enum(value: Any, enum_type: type[Any], default: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return enum_type(value)
+        except ValueError:
+            return default
+    return default
 
 
 def _config_from_dict(raw: Any) -> AppConfig:
@@ -180,13 +219,16 @@ def _config_from_dict(raw: Any) -> AppConfig:
     ptr = _dict_section(raw, "pointer")
     dp = PointerSettings()
     config.pointer = PointerSettings(
-        active_x_min=_clamp_number(ptr.get("active_x_min", dp.active_x_min), 0.02, 0.98, dp.active_x_min),
-        active_x_max=_clamp_number(ptr.get("active_x_max", dp.active_x_max), 0.02, 0.98, dp.active_x_max),
-        active_y_min=_clamp_number(ptr.get("active_y_min", dp.active_y_min), 0.02, 0.98, dp.active_y_min),
-        active_y_max=_clamp_number(ptr.get("active_y_max", dp.active_y_max), 0.02, 0.98, dp.active_y_max),
+        active_x_min=_clamp_number(ptr.get("active_x_min", dp.active_x_min), 0.0, 1.0, dp.active_x_min),
+        active_x_max=_clamp_number(ptr.get("active_x_max", dp.active_x_max), 0.0, 1.0, dp.active_x_max),
+        active_y_min=_clamp_number(ptr.get("active_y_min", dp.active_y_min), 0.0, 1.0, dp.active_y_min),
+        active_y_max=_clamp_number(ptr.get("active_y_max", dp.active_y_max), 0.0, 1.0, dp.active_y_max),
         smoothing=_clamp_int(ptr.get("smoothing", dp.smoothing), 0, 100, dp.smoothing),
         output_smoothing_ms=_clamp_int(
             ptr.get("output_smoothing_ms", dp.output_smoothing_ms), 0, 80, dp.output_smoothing_ms
+        ),
+        stabilization=_clamp_int(
+            ptr.get("stabilization", dp.stabilization), 0, 100, dp.stabilization
         ),
     )
 
@@ -200,6 +242,14 @@ def _config_from_dict(raw: Any) -> AppConfig:
         else:
             values[f.name] = _clamp_number(ges.get(f.name, default), -10_000.0, 10_000.0, float(default))
     config.gesture = GestureSettings(**values).sanitized()
+
+    act = _dict_section(raw, "actions")
+    default_actions = ActionBindings()
+    config.actions = ActionBindings(
+        left_click=_parse_enum(act.get("left_click"), Trigger, default_actions.left_click),
+        right_click=_parse_enum(act.get("right_click"), Trigger, default_actions.right_click),
+        drag=_parse_enum(act.get("drag"), DragMode, default_actions.drag),
+    ).sanitized()
 
     return config.sanitized()
 

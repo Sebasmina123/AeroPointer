@@ -21,31 +21,57 @@ ActiveRegion = tuple[float, float, float, float]
 class PointerMapper:
     """Convierte la posición del índice en coordenadas normalizadas de pantalla.
 
-    Aplica la zona activa calibrada, recorta a [0, 1] y suaviza con One Euro.
-    ``smoothing`` va de 0 (muy reactivo) a 100 (muy estable).
+    Aplica la zona activa calibrada, recorta a [0, 1], suaviza con One Euro y
+    añade una segunda etapa de *estabilización* (banda muerta) que congela el
+    cursor ante micro-temblores sin añadir inercia apreciable al movimiento.
+    ``smoothing`` va de 0 (muy reactivo) a 100 (muy estable); ``stabilization``
+    va de 0 (sin banda muerta) a 100 (máxima supresión del temblor).
     """
 
-    def __init__(self, region: ActiveRegion = (0.18, 0.14, 0.82, 0.78), smoothing: int = 50) -> None:
+    MAX_DEADBAND = 0.012
+
+    def __init__(
+        self,
+        region: ActiveRegion = (0.18, 0.14, 0.82, 0.78),
+        smoothing: int = 50,
+        stabilization: int = 0,
+    ) -> None:
         self._x_min = 0.0
         self._x_max = 1.0
         self._y_min = 0.0
         self._y_max = 1.0
         self._filter = OneEuroAxis()
-        self.set_settings(region, smoothing)
+        self._deadband = 0.0
+        self._out = (0.0, 0.0)
+        self._initialized = False
+        self._last_raw = (0.0, 0.0)
+        self._raw_static_frames = 0
+        self.set_settings(region, smoothing, stabilization)
 
-    def set_settings(self, region: ActiveRegion, smoothing: int) -> None:
+    def set_settings(
+        self, region: ActiveRegion, smoothing: int, stabilization: int = 0
+    ) -> None:
         x0, y0, x1, y1 = region
         self._x_min = float(x0)
         self._x_max = float(x1) if x1 > x0 else x0 + 1e-3
         self._y_min = float(y0)
         self._y_max = float(y1) if y1 > y0 else y0 + 1e-3
         t = clamp(float(smoothing) / 100.0, 0.0, 1.0)
-        min_cutoff = lerp(2.6, 0.65, t)
-        beta = lerp(5.0, 1.2, t)
+        # Menos temblor en reposo que el ajuste inicial (min_cutoff más bajo)
+        # pero sin volverse lento al moverse: beta más alto abre el filtro en
+        # cuanto aparece velocidad.
+        min_cutoff = lerp(2.0, 0.55, t)
+        beta = lerp(7.5, 2.0, t)
         self._filter = OneEuroAxis(min_cutoff=min_cutoff, beta=beta, d_cutoff=1.0)
+        s = clamp(float(stabilization) / 100.0, 0.0, 1.0)
+        self._deadband = self.MAX_DEADBAND * s
+        self._initialized = False
+        self._raw_static_frames = 0
 
     def reset(self) -> None:
         self._filter.reset()
+        self._initialized = False
+        self._raw_static_frames = 0
 
     def to_screen_fraction(self, hand_x: float, hand_y: float) -> tuple[float, float]:
         nx = clamp((hand_x - self._x_min) / (self._x_max - self._x_min), 0.0, 1.0)
@@ -53,8 +79,36 @@ class PointerMapper:
         return nx, ny
 
     def map(self, hand_x: float, hand_y: float, timestamp: float) -> tuple[float, float]:
-        nx, ny = self.to_screen_fraction(hand_x, hand_y)
-        return self._filter.filter(nx, ny, timestamp)
+        raw_x, raw_y = self.to_screen_fraction(hand_x, hand_y)
+        fx, fy = self._filter.filter(raw_x, raw_y, timestamp)
+
+        if not self._initialized:
+            self._initialized = True
+            self._out = (fx, fy)
+            self._last_raw = (raw_x, raw_y)
+            self._raw_static_frames = 0
+            return self._out
+
+        # Si la señal de entrada es idéntica fotograma a fotograma (mano
+        # quieta de verdad o pruebas sintéticas), dejamos que el filtro converja
+        # hasta el objetivo exacto en lugar de quedarse a una banda muerta.
+        if (
+            abs(raw_x - self._last_raw[0]) <= 1e-5
+            and abs(raw_y - self._last_raw[1]) <= 1e-5
+        ):
+            self._raw_static_frames += 1
+        else:
+            self._raw_static_frames = 0
+        self._last_raw = (raw_x, raw_y)
+
+        out_x, out_y = self._out
+        if self._deadband <= 0.0 or self._raw_static_frames >= 2:
+            out_x, out_y = fx, fy
+        elif math.hypot(fx - out_x, fy - out_y) > self._deadband:
+            # El movimiento supera la banda muerta: seguimos la señal filtrada.
+            out_x, out_y = fx, fy
+        self._out = (out_x, out_y)
+        return self._out
 
 
 class PointerOutput:
