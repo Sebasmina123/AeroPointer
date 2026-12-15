@@ -22,7 +22,10 @@ APP_NAME = "AeroPointer"
 # v3: modo de una o dos manos y elección de la mano que mueve el puntero.
 # Las configuraciones anteriores arrancan en modo de una mano (el
 # comportamiento de siempre) y con la mano derecha como puntero.
-SCHEMA_VERSION = 3
+# v4: la pausa por gestos (puño/palma) pasa a ser opcional y desactivada por
+# defecto; las configuraciones anteriores arrancan con ella desactivada y
+# conservan sus preferencias y su velocidad de scroll.
+SCHEMA_VERSION = 4
 
 # Límites de la zona activa. Ahora puede colocarse en cualquier parte del
 # encuadre y ser mucho más pequeña para reducir el recorrido de la mano.
@@ -275,7 +278,10 @@ def _config_from_dict(raw: Any) -> AppConfig:
     if _schema_version(raw) >= SCHEMA_VERSION:
         for f in fields(GestureSettings):
             default = getattr(defaults, f.name)
-            if isinstance(default, int) and not isinstance(default, bool):
+            if isinstance(default, bool):
+                raw_value = ges.get(f.name, default)
+                values[f.name] = raw_value if isinstance(raw_value, bool) else default
+            elif isinstance(default, int):
                 values[f.name] = _clamp_int(ges.get(f.name, default), -10_000, 10_000, default)
             else:
                 values[f.name] = _clamp_number(

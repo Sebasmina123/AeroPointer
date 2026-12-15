@@ -8,6 +8,7 @@ from aeropointer.core.types import DragMode, Gesture, HandSide, HoldAction, Trig
 from aeropointer.runtime.controller import RuntimeSnapshot
 
 HOTKEY_LABEL = "Ctrl + Alt + Espacio"
+RESUME_HINT = "Pulsa «Reanudar» en el panel o en la bandeja, o usa Ctrl + Alt + Espacio."
 SMALL_REGION_SPAN = 0.12
 
 TRIGGER_HINTS: dict[Trigger, str] = {
@@ -103,6 +104,8 @@ def gesture_display(snapshot: RuntimeSnapshot) -> DisplayInfo:
 
     if not snapshot.hand_present:
         if snapshot.paused:
+            if not snapshot.pause_with_gestures:
+                return DisplayInfo("En pausa", RESUME_HINT)
             hint = (
                 f"Muestra la palma abierta con la mano {action_side} y mantenla 0,6 s para reanudar."
                 if two_hands
@@ -167,6 +170,8 @@ def gesture_display(snapshot: RuntimeSnapshot) -> DisplayInfo:
         )
         return DisplayInfo(title, _action_hint(snapshot, hint))
     if gesture is Gesture.PAUSED:
+        if not snapshot.pause_with_gestures:
+            return DisplayInfo("En pausa", RESUME_HINT)
         hint = (
             f"Abre la palma con la mano {action_side} y mantenla 0,6 s para reanudar."
             if two_hands

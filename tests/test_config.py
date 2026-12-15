@@ -29,6 +29,7 @@ def test_defaults_are_safe() -> None:
     assert config.pointer.smoothing == 50
     assert config.pointer.stabilization == 35
     assert config.gesture == GestureSettings()
+    assert config.gesture.pause_with_gestures is False
     assert config.actions == ActionBindings(
         left_click=Trigger.PINCH,
         right_click=Trigger.TWO_FINGER_TAP,
@@ -46,7 +47,7 @@ def test_save_and_load_round_trip(tmp_path: Path) -> None:
     config.pointer.smoothing = 80
     config.pointer.stabilization = 70
     config.pointer = config.pointer.with_region((0.1, 0.2, 0.9, 0.8))
-    config.gesture = replace(config.gesture, scroll_gain=25.0)
+    config.gesture = replace(config.gesture, scroll_gain=25.0, pause_with_gestures=True)
     config.actions = ActionBindings(
         left_click=Trigger.VERTICAL_TAP,
         right_click=Trigger.PINCH,
@@ -66,6 +67,7 @@ def test_save_and_load_round_trip(tmp_path: Path) -> None:
     assert loaded.pointer.stabilization == 70
     assert loaded.pointer.active_region == (0.1, 0.2, 0.9, 0.8)
     assert loaded.gesture.scroll_gain == 25.0
+    assert loaded.gesture.pause_with_gestures is True
     assert loaded.actions == config.actions
     assert loaded.camera.width == 1920
     assert not path.with_suffix(".json.tmp").exists()
@@ -92,7 +94,7 @@ def test_missing_or_corrupt_file_falls_back_to_defaults(tmp_path: Path) -> None:
 def test_out_of_range_and_wrong_types_are_sanitized(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     raw = {
-        "schema_version": 3,
+        "schema_version": 4,
         "show_hud": False,
         "hand_mode": "volar",
         "pointer_hand": 7,
@@ -106,7 +108,13 @@ def test_out_of_range_and_wrong_types_are_sanitized(tmp_path: Path) -> None:
             "output_smoothing_ms": -10,
             "stabilization": 500,
         },
-        "gesture": {"pinch_enter": 0.9, "pinch_exit": 0.01, "pause_hold_ms": 5, "scroll_gain": "x"},
+        "gesture": {
+            "pinch_enter": 0.9,
+            "pinch_exit": 0.01,
+            "pause_with_gestures": "sí",
+            "pause_hold_ms": 5,
+            "scroll_gain": "x",
+        },
         "actions": {
             "left_click": "vertical_tap",
             "right_click": "vertical_tap",
@@ -129,6 +137,7 @@ def test_out_of_range_and_wrong_types_are_sanitized(tmp_path: Path) -> None:
     assert loaded.pointer.stabilization == 100
     assert loaded.gesture.pinch_enter == 0.60
     assert loaded.gesture.pinch_exit > loaded.gesture.pinch_enter
+    assert loaded.gesture.pause_with_gestures is False
     assert loaded.gesture.pause_hold_ms == 200
     assert loaded.gesture.scroll_gain == GestureSettings().scroll_gain
     # El clic derecho no puede compartir disparador con el izquierdo; si el
@@ -208,7 +217,7 @@ def test_old_config_gets_new_gesture_defaults_and_keeps_preferences(tmp_path: Pa
     # Al guardar de nuevo se escribe la versión actual del esquema.
     saved = save_config(loaded, path)
     saved_raw = json.loads(saved.read_text(encoding="utf-8"))
-    assert saved_raw["schema_version"] == 3
+    assert saved_raw["schema_version"] == 4
 
 
 def test_v2_config_migrates_with_single_hand_defaults(tmp_path: Path) -> None:
@@ -233,7 +242,41 @@ def test_v2_config_migrates_with_single_hand_defaults(tmp_path: Path) -> None:
     assert loaded.pointer.smoothing == 15
     assert loaded.pointer.stabilization == 80
     assert loaded.gesture.scroll_gain == 27.0
+    assert loaded.gesture.pause_with_gestures is False
     assert loaded.gesture.vertical_tap_distance == 0.04
+    assert loaded.actions.left_click is Trigger.SCISSOR
+    assert loaded.actions.right_click is Trigger.VERTICAL_TAP
+    assert loaded.actions.drag is DragMode.INDEX_HOLD
+
+
+def test_v3_config_migrates_with_gesture_pause_disabled(tmp_path: Path) -> None:
+    # Configuración de la versión con modo dos manos: no existía la pausa por
+    # gestos opcional, así que arranca desactivada para no pausar sin querer.
+    path = tmp_path / "config.json"
+    raw = {
+        "schema_version": 3,
+        "show_hud": False,
+        "hand_mode": "two_hands",
+        "pointer_hand": "left",
+        "pointer": {"smoothing": 0, "stabilization": 100},
+        "gesture": {"scroll_gain": 30.0, "pause_hold_ms": 900},
+        "actions": {
+            "left_click": "scissor",
+            "right_click": "vertical_tap",
+            "drag": "index_hold",
+        },
+    }
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    loaded = load_config(path)
+    assert loaded.hand_mode is HandMode.TWO_HANDS
+    assert loaded.pointer_hand is HandSide.LEFT
+    assert loaded.action_hand is HandSide.RIGHT
+    assert loaded.show_hud is False
+    assert loaded.pointer.smoothing == 0
+    assert loaded.pointer.stabilization == 100
+    assert loaded.gesture.pause_with_gestures is False
+    assert loaded.gesture.scroll_gain == 30.0
+    assert loaded.gesture.pause_hold_ms == GestureSettings().pause_hold_ms
     assert loaded.actions.left_click is Trigger.SCISSOR
     assert loaded.actions.right_click is Trigger.VERTICAL_TAP
     assert loaded.actions.drag is DragMode.INDEX_HOLD

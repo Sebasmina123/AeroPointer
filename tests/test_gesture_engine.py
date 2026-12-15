@@ -212,10 +212,12 @@ def test_two_finger_tap_requires_complete_down_up() -> None:
     for i in range(10):
         result = engine.process(obs(fist), 0.20 + i * 0.03)
         assert not any(isinstance(c, Click) for c in result.commands)
-    # Mantener el puño acaba pausando, nunca hace clic derecho.
+    # Mantener el puño nunca hace clic derecho; con la pausa por gestos
+    # desactivada (por defecto) tampoco pausa.
     result = engine.process(obs(fist), 0.90)
-    assert result.gesture is Gesture.PAUSED
-    assert result.paused is True
+    assert result.paused is False
+    assert result.gesture is Gesture.NEUTRAL
+    assert not any(isinstance(c, Click) for c in result.commands)
 
 
 def test_slow_two_finger_tap_does_not_click() -> None:
@@ -278,7 +280,7 @@ def test_scroll_accumulates_fractional_movements() -> None:
 
 
 def test_fist_hold_pauses_and_palm_hold_resumes() -> None:
-    engine = GestureEngine()
+    engine = GestureEngine(GestureSettings(pause_with_gestures=True))
     point = SyntheticHand(pose="point")
     fist = SyntheticHand(pose="fist")
     palm = SyntheticHand(pose="palm")
@@ -314,8 +316,31 @@ def test_fist_hold_pauses_and_palm_hold_resumes() -> None:
     assert result.gesture is Gesture.MOVE
 
 
-def test_palm_does_not_pause_while_active_and_fist_streak_resets() -> None:
+def test_pause_gestures_are_disabled_by_default() -> None:
     engine = GestureEngine()
+    point = SyntheticHand(pose="point")
+    fist = SyntheticHand(pose="fist")
+    palm = SyntheticHand(pose="palm")
+    engine.process(obs(point), 0.0)
+    # El puño mantenido no pausa ni muestra barra de progreso.
+    for t in (0.10, 0.40, 0.75, 1.20):
+        result = engine.process(obs(fist), t)
+        assert result.paused is False
+        assert result.hold_action is None
+        assert result.gesture is not Gesture.PAUSED
+    # La pausa manual no se reanuda con la palma mantenida.
+    engine.force_pause(1.30)
+    for t in (1.40, 1.75, 2.10):
+        result = engine.process(obs(palm), t)
+        assert result.paused is True
+        assert result.hold_action is None
+        assert result.gesture is Gesture.PAUSED
+    engine.force_resume(2.20)
+    assert engine.process(obs(point), 2.30).gesture is Gesture.MOVE
+
+
+def test_palm_does_not_pause_while_active_and_fist_streak_resets() -> None:
+    engine = GestureEngine(GestureSettings(pause_with_gestures=True))
     palm = SyntheticHand(pose="palm")
     fist = SyntheticHand(pose="fist")
     point = SyntheticHand(pose="point")
@@ -400,6 +425,7 @@ def test_settings_are_sanitized() -> None:
     assert settings.pinch_exit == pytest.approx(0.63)
     assert settings.pinch_debounce_ms == 10
     assert settings.pause_hold_ms == 200
+    assert settings.pause_with_gestures is False
     assert settings.scroll_gain == 60.0
 
 
@@ -859,7 +885,9 @@ def test_index_tap_clicks_at_previous_point_and_uses_cooldown() -> None:
 
 
 def test_index_tap_hides_pause_bar_until_tap_window_ends() -> None:
-    engine = GestureEngine(actions=_index_tap_bindings())
+    engine = GestureEngine(
+        GestureSettings(pause_with_gestures=True), actions=_index_tap_bindings()
+    )
     point = SyntheticHand(pose="point")
     fist = SyntheticHand(pose="fist")
     engine.process(obs(point), 0.0)
@@ -879,8 +907,24 @@ def test_index_tap_hides_pause_bar_until_tap_window_ends() -> None:
     assert result.paused is True
 
 
-def test_index_hold_pauses_and_does_not_click_on_fold() -> None:
+def test_index_hold_does_not_pause_or_click_when_gesture_pause_is_off() -> None:
     engine = GestureEngine(actions=_index_tap_bindings())
+    point = SyntheticHand(pose="point")
+    fist = SyntheticHand(pose="fist")
+    engine.process(obs(point), 0.0)
+    engine.process(obs(fist), 0.10)
+    for t in (0.20, 0.45, 0.75, 1.50):
+        result = engine.process(obs(fist), t)
+        assert not any(isinstance(c, Click) for c in result.commands)
+        assert result.paused is False
+        assert result.hold_action is None
+        assert result.gesture is Gesture.NEUTRAL
+
+
+def test_index_hold_pauses_and_does_not_click_on_fold() -> None:
+    engine = GestureEngine(
+        GestureSettings(pause_with_gestures=True), actions=_index_tap_bindings()
+    )
     point = SyntheticHand(pose="point")
     fist = SyntheticHand(pose="fist")
     engine.process(obs(point), 0.0)
@@ -1148,7 +1192,7 @@ def test_two_hand_engine_pointer_loss_releases_button_held_by_action_hand() -> N
 
 
 def test_two_hand_engine_pause_comes_from_action_hand_and_freezes_pointer() -> None:
-    engine = TwoHandGestureEngine()
+    engine = TwoHandGestureEngine(GestureSettings(pause_with_gestures=True))
     pointer = SyntheticHand(pose="point", cx=0.72, handedness=HandSide.RIGHT)
     action = SyntheticHand(pose="point", cx=0.28, handedness=HandSide.LEFT)
     engine.process(obs(pointer), obs(action), 0.0)
@@ -1166,6 +1210,21 @@ def test_two_hand_engine_pause_comes_from_action_hand_and_freezes_pointer() -> N
     assert result.paused is True
     assert result.gesture is Gesture.PAUSED
     assert result.commands == ()  # el puntero queda congelado durante la pausa
+
+
+def test_two_hand_engine_does_not_pause_with_gestures_by_default() -> None:
+    engine = TwoHandGestureEngine()
+    pointer = SyntheticHand(pose="point", cx=0.72, handedness=HandSide.RIGHT)
+    action = SyntheticHand(pose="fist", cx=0.28, handedness=HandSide.LEFT)
+    engine.process(obs(pointer), obs(action), 0.0)
+    for t in (0.30, 0.70, 1.10):
+        result = engine.process(obs(pointer), obs(action), t)
+        assert result.paused is False
+        assert result.hold_action is None
+    result = engine.process(obs(pointer.moved(dx=0.05)), obs(action), 1.20)
+    assert result.paused is False
+    assert result.gesture is Gesture.MOVE
+    assert any(isinstance(c, MoveTo) for c in result.commands)
 
 
 def test_two_hand_engine_scroll_uses_action_hand_without_moving_pointer() -> None:
@@ -1211,7 +1270,11 @@ def test_router_switches_mode_releasing_buttons_and_resetting_presence() -> None
 
 
 def test_router_preserves_pause_and_swaps_pointer_hand_in_two_hands() -> None:
-    router = GestureRouter(mode=HandMode.TWO_HANDS, pointer_hand=HandSide.RIGHT)
+    router = GestureRouter(
+        GestureSettings(pause_with_gestures=True),
+        mode=HandMode.TWO_HANDS,
+        pointer_hand=HandSide.RIGHT,
+    )
     left = SyntheticHand(pose="point", cx=0.28, handedness=HandSide.LEFT)
     right = SyntheticHand(pose="point", cx=0.72, handedness=HandSide.RIGHT)
     fist = SyntheticHand(pose="fist", cx=0.28, handedness=HandSide.LEFT)

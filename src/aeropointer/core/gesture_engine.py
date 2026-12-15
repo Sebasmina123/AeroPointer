@@ -85,7 +85,10 @@ class GestureSettings:
     index_tap_down_max_ms: int = 320
     index_tap_cooldown_ms: int = 140
 
-    # Puño mantenido = pausa; palma mantenida = reanudar.
+    # Pausa por gestos (opcional, desactivada por defecto): puño mantenido =
+    # pausa; palma mantenida = reanudar. Lo normal es pausar desde los
+    # controles de la app para que el puño o la palma no interfieran.
+    pause_with_gestures: bool = False
     pause_hold_ms: int = 600
     resume_hold_ms: int = 600
 
@@ -138,6 +141,7 @@ class GestureSettings:
             index_tap_down_min_ms=index_min,
             index_tap_down_max_ms=index_max,
             index_tap_cooldown_ms=int(clamp(self.index_tap_cooldown_ms, 0, 1000)),
+            pause_with_gestures=bool(self.pause_with_gestures),
             pause_hold_ms=int(clamp(self.pause_hold_ms, 200, 3000)),
             resume_hold_ms=int(clamp(self.resume_hold_ms, 200, 3000)),
             scroll_gain=clamp(self.scroll_gain, 2.0, 60.0),
@@ -203,7 +207,7 @@ class HandRole(Enum):
 
     BOTH = "both"  # una sola mano mueve y actúa
     POINTER = "pointer"  # solo mueve el puntero
-    ACTIONS = "actions"  # solo clics, arrastre, scroll y pausa
+    ACTIONS = "actions"  # solo clics, arrastre, scroll y pausa opcional
 
 
 class _PinchPhase(Enum):
@@ -578,6 +582,15 @@ class GestureEngine:
 
     # ------------------------------------------------------------------- pausa
     def _process_paused(self, f: HandFeatures, now: float) -> EngineResult:
+        if not self._settings.pause_with_gestures:
+            # Sin pausa por gestos, la pausa solo se levanta desde los
+            # controles de la app (botón, bandeja o atajo).
+            self._palm_since = None
+            return EngineResult(
+                gesture=Gesture.PAUSED,
+                hand_present=True,
+                paused=True,
+            )
         if f.is_palm:
             if self._palm_since is None:
                 self._palm_since = now
@@ -615,7 +628,7 @@ class GestureEngine:
     def _process_pause_hold(
         self, f: HandFeatures, now: float
     ) -> tuple[HoldAction | None, float, EngineResult | None]:
-        if not f.is_fist:
+        if not self._settings.pause_with_gestures or not f.is_fist:
             self._fist_since = None
             return None, 0.0, None
 
@@ -751,7 +764,8 @@ class GestureEngine:
         La pose de partida es «apuntar» (solo el índice extendido). Al plegar el
         índice se congela el puntero; si se vuelve a extender rápido se emite un
         clic en el punto donde se apuntaba. Si se mantiene plegado se puede
-        arrastrar (cuando ``drag`` es ``INDEX_HOLD``) o pausar como un puño.
+        arrastrar (cuando ``drag`` es ``INDEX_HOLD``); además, solo si la pausa
+        por gestos está activada, pausa como un puño.
         """
         if not self._fold_enabled():
             if self._index_dragging:
@@ -863,7 +877,7 @@ class GestureEngine:
                     dragging=True,
                 )
 
-        if elapsed >= hold_s:
+        if s.pause_with_gestures and elapsed >= hold_s:
             self._paused = True
             self._suppress_pinch = False
             self._reset_activity()
@@ -872,6 +886,8 @@ class GestureEngine:
                 hand_present=True,
                 paused=True,
             )
+        if not s.pause_with_gestures:
+            return EngineResult(gesture=Gesture.NEUTRAL, hand_present=True)
 
         tap_window = s.index_tap_down_max_ms / 1000.0 if tap is not None else 0.0
         if elapsed < tap_window:
@@ -1193,8 +1209,9 @@ class TwoHandGestureEngine:
 
     Internamente usa dos :class:`GestureEngine`: uno con papel ``POINTER``
     (solo emite ``MoveTo`` con la pose de apuntar) y otro con papel
-    ``ACTIONS`` (clics, arrastre, scroll y pausa). Los ``MoveTo`` de la mano de
-    acciones se descartan: el cursor siempre lo gobierna la mano del puntero.
+    ``ACTIONS`` (clics, arrastre, scroll y, si se activa la opción, pausa por
+    gestos). Los ``MoveTo`` de la mano de acciones se descartan: el cursor
+    siempre lo gobierna la mano del puntero.
     Si la mano de acciones desaparece, su motor libera cualquier botón pulsado.
     """
 

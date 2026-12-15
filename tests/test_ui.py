@@ -12,7 +12,7 @@ from PySide6.QtCore import QEvent, QObject, QPointF, Qt, Signal
 from PySide6.QtGui import QImage, QMouseEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from aeropointer.config import AppConfig
+from aeropointer.config import AppConfig, load_config
 from aeropointer.core.types import DragMode, Gesture, HandMode, HandSide, HoldAction, Trigger
 from aeropointer.runtime.controller import CalibrationProbe, RuntimeController, RuntimeSnapshot
 from aeropointer.ui import calibration as calibration_module
@@ -69,12 +69,23 @@ def test_hud_updates_snapshot(qapp: QApplication) -> None:
             gesture=Gesture.PAUSED,
             hold_action=HoldAction.RESUME,
             hold_progress=0.5,
+            pause_with_gestures=True,
         )
         hud.update_snapshot(paused)
         qapp.processEvents()
         assert hud.mode_pill.text() == "En pausa"
         assert not hud.hold_box.isHidden()
         assert hud.hold_bar.value() == 50
+
+        # Sin pausa por gestos, la pausa no muestra barra de palma.
+        paused_control = replace(
+            snap, paused=True, gesture=Gesture.PAUSED, hand_present=False
+        )
+        hud.update_snapshot(paused_control)
+        qapp.processEvents()
+        assert hud.mode_pill.text() == "En pausa"
+        assert hud.hold_box.isHidden()
+        assert "Reanudar" in hud.gesture_hint.text()
 
         hud.update_snapshot(RuntimeSnapshot(running=False, loading=False, error="Sin cámara"))
         qapp.processEvents()
@@ -96,6 +107,7 @@ def test_main_window_builds_and_reacts_to_snapshots(
     try:
         assert window.real_toggle.isChecked() is False
         assert window.hud_toggle.isChecked() is True
+        assert window.pause_gestures_toggle.isChecked() is False
         assert window._hud.isVisible() is True
         assert window.smoothing_slider.value() == 60
         assert window.smoothing_value.text() == "60"
@@ -109,6 +121,10 @@ def test_main_window_builds_and_reacts_to_snapshots(
         assert window.drag_action_combo.currentData() == DragMode.PINCH.value
         assert window.drag_action_combo.isEnabled() is False
         assert len(window._guide_rows) == 6
+        # Por defecto la guía indica cómo pausar desde los controles, no con señas.
+        assert window._guide_rows[-1].title_label.text() == "Pausa"
+        assert "Ctrl + Alt + Espacio" in window._guide_rows[-1].hint_label.text()
+        assert "puño" not in window._guide_rows[-1].hint_label.text().lower()
 
         loading = RuntimeSnapshot(
             running=False, loading=True, notice="Abriendo la cámara…", simulated=True
@@ -172,11 +188,20 @@ def test_main_window_builds_and_reacts_to_snapshots(
         assert window._current_image.height() == 360
         assert window._current_image.pixelColor(10, 10).red() == 200
 
-        paused = replace(hold, paused=True, gesture=Gesture.PAUSED, hold_action=None)
+        paused = replace(
+            hold,
+            paused=True,
+            gesture=Gesture.PAUSED,
+            hold_action=None,
+            hand_present=False,
+        )
         window.on_snapshot(paused)
         qapp.processEvents()
         assert window.pause_button.text() == "Reanudar"
         assert window.mode_pill.text() == "En pausa"
+        assert window.gesture_title.text() == "En pausa"
+        assert "Reanudar" in window.gesture_hint.text()
+        assert window.hold_box.isHidden()
         window._hud.update_snapshot(paused)
         assert window._hud.mode_pill.text() == "En pausa"
 
@@ -252,6 +277,41 @@ def test_main_window_pause_button_toggles_controller(
         assert window.pause_button.isEnabled() is False
         assert controller._pause_ops  # se encoló la orden de pausa
         qapp.processEvents()
+    finally:
+        window.shutdown()
+        window._hud.close()
+
+
+def test_main_window_pause_gestures_toggle_updates_config_and_guide(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    config = AppConfig()
+    controller = RuntimeController(config, config_file=tmp_path / "config.json")
+    bridge = RuntimeBridge()
+    window = MainWindow(controller, bridge, config)
+    try:
+        pause_row = window._guide_rows[-1]
+        assert pause_row.title_label.text() == "Pausa"
+        assert "Ctrl + Alt + Espacio" in pause_row.hint_label.text()
+
+        # Activar la pausa opcional por gestos la guarda y actualiza la guía.
+        window.pause_gestures_toggle.setChecked(True)
+        qapp.processEvents()
+        assert controller.config.gesture.pause_with_gestures is True
+        assert load_config(tmp_path / "config.json").gesture.pause_with_gestures is True
+        pause_row = window._guide_rows[-1]
+        assert pause_row.title_label.text() == "Pausa / reanudar"
+        pause_text = pause_row.hint_label.text().lower()
+        assert "puño" in pause_text and "palma" in pause_text
+
+        # Desactivarla vuelve a dejar la pausa solo en los controles.
+        window.pause_gestures_toggle.setChecked(False)
+        qapp.processEvents()
+        assert controller.config.gesture.pause_with_gestures is False
+        assert load_config(tmp_path / "config.json").gesture.pause_with_gestures is False
+        pause_row = window._guide_rows[-1]
+        assert pause_row.title_label.text() == "Pausa"
+        assert "Ctrl + Alt + Espacio" in pause_row.hint_label.text()
     finally:
         window.shutdown()
         window._hud.close()

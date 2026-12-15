@@ -1,5 +1,7 @@
 ﻿from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 
 from aeropointer.core.gesture_engine import ActionBindings
@@ -74,13 +76,48 @@ def test_gesture_display_loading_error_and_stopped() -> None:
 
 
 def test_gesture_display_paused_and_no_hand() -> None:
+    # Por defecto la pausa se reanuda desde los controles, no con la palma.
     info = gesture_display(snap(paused=True, hand_present=False, gesture=Gesture.PAUSED))
+    assert info.title == "En pausa"
+    assert info.hold_text is None
+    assert "Reanudar" in info.hint and "Ctrl + Alt + Espacio" in info.hint
+    assert "palma" not in info.hint.lower()
+
+    # Con la pausa por gestos activada, se indica la palma mantenida.
+    info = gesture_display(
+        snap(
+            paused=True,
+            hand_present=False,
+            gesture=Gesture.PAUSED,
+            pause_with_gestures=True,
+        )
+    )
     assert info.title == "En pausa"
     assert info.hold_text is not None and "palma" in info.hold_text.lower()
     assert info.hold_tone == "resume"
 
     info = gesture_display(snap(hand_present=False, gesture=Gesture.NO_HAND))
     assert info.title == "Esperando tu mano"
+
+
+def test_gesture_display_paused_with_hand_adapts_to_gesture_pause_setting() -> None:
+    paused = snap(paused=True, hand_present=True, gesture=Gesture.PAUSED)
+    info = gesture_display(paused)
+    assert info.title == "En pausa"
+    assert info.hold_text is None
+    assert "Reanudar" in info.hint and "Ctrl + Alt + Espacio" in info.hint
+
+    holding = replace(
+        paused,
+        pause_with_gestures=True,
+        hold_action=HoldAction.RESUME,
+        hold_progress=0.5,
+    )
+    gesture_pause = gesture_display(holding)
+    assert "palma" in gesture_pause.hint.lower()
+    assert gesture_pause.hold_text is not None
+    assert "palma" in gesture_pause.hold_text.lower()
+    assert gesture_pause.hold_progress == 0.5
 
 
 def test_gesture_display_each_gesture() -> None:
@@ -139,6 +176,7 @@ def test_gesture_display_hold_progress_and_tone() -> None:
             gesture=Gesture.NEUTRAL,
             hold_action=HoldAction.PAUSE,
             hold_progress=0.4,
+            pause_with_gestures=True,
         )
     )
     assert pause_hold.hold_text == "Mantén el puño para pausar"
@@ -151,6 +189,7 @@ def test_gesture_display_hold_progress_and_tone() -> None:
             gesture=Gesture.PAUSED,
             hold_action=HoldAction.RESUME,
             hold_progress=0.75,
+            pause_with_gestures=True,
         )
     )
     assert resume_hold.hold_text == "Mantén la palma para reanudar"
@@ -312,13 +351,27 @@ def test_gesture_display_two_hands_hints() -> None:
             gesture=Gesture.NEUTRAL,
             hold_action=HoldAction.PAUSE,
             hold_progress=0.4,
+            pause_with_gestures=True,
             **two,
         )
     )
     assert pause_hold.hold_text == "Mantén el puño con la mano izquierda para pausar"
 
-    paused = gesture_display(
+    paused_control = gesture_display(
         snap(paused=True, gesture=Gesture.PAUSED, hand_present=False, **two)
+    )
+    assert "Reanudar" in paused_control.hint
+    assert "palma" not in paused_control.hint.lower()
+    assert paused_control.hold_text is None
+
+    paused = gesture_display(
+        snap(
+            paused=True,
+            gesture=Gesture.PAUSED,
+            hand_present=False,
+            pause_with_gestures=True,
+            **two,
+        )
     )
     assert "mano izquierda" in paused.hint
 

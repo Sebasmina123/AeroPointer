@@ -353,6 +353,28 @@ class MainWindow(QMainWindow):
         buttons.addWidget(self.restart_button, 1)
         ctl.addLayout(buttons)
 
+        pause_gestures_row = QHBoxLayout()
+        pause_gestures_row.setSpacing(10)
+        pause_gestures_text = QVBoxLayout()
+        pause_gestures_text.setSpacing(1)
+        pause_gestures_label = QLabel("Pausar con gestos")
+        pause_gestures_label.setProperty("role", "controlLabel")
+        pause_gestures_hint = QLabel("Opcional: puño 0,6 s para pausar y palma 0,6 s para reanudar")
+        pause_gestures_hint.setProperty("role", "controlHint")
+        pause_gestures_hint.setWordWrap(True)
+        pause_gestures_text.addWidget(pause_gestures_label)
+        pause_gestures_text.addWidget(pause_gestures_hint)
+        pause_gestures_row.addLayout(pause_gestures_text, 1)
+        self.pause_gestures_toggle = ToggleSwitch(False)
+        self.pause_gestures_toggle.setToolTip(
+            "Desactivado: la pausa solo se controla desde el botón, la bandeja o el atajo. "
+            "Activado: el puño mantenido pausa y la palma mantenida reanuda."
+        )
+        pause_gestures_row.addWidget(
+            self.pause_gestures_toggle, 0, Qt.AlignmentFlag.AlignVCenter
+        )
+        ctl.addLayout(pause_gestures_row)
+
         hud_row = QHBoxLayout()
         hud_row.setSpacing(10)
         hud_label = QLabel("HUD flotante")
@@ -602,6 +624,8 @@ class MainWindow(QMainWindow):
 
         self.hud_toggle.set_checked_silently(cfg.show_hud)
         self.hud_toggle.toggled.connect(self._on_hud_toggled)
+        self.pause_gestures_toggle.set_checked_silently(cfg.gesture.pause_with_gestures)
+        self.pause_gestures_toggle.toggled.connect(self._on_pause_gestures_toggled)
         self.real_toggle.toggled.connect(self._on_real_toggled)
         self.two_hands_toggle.toggled.connect(self._on_two_hands_toggled)
         self.pointer_hand_combo.currentIndexChanged.connect(self._on_pointer_hand_changed)
@@ -853,6 +877,11 @@ class MainWindow(QMainWindow):
         self._controller.toggle_pause()
         self._refresh_timer.start(300)
 
+    def _on_pause_gestures_toggled(self, checked: bool) -> None:
+        self._controller.set_pause_with_gestures(checked)
+        self._config = self._controller.config
+        self._rebuild_guide()
+
     def _on_restart_clicked(self) -> None:
         self._pending_simulated = None
         self._current_image = None
@@ -1052,7 +1081,14 @@ class MainWindow(QMainWindow):
         drag_fold = "Pliega el índice, mueve y extiéndelo"
         right_hint = _TRIGGER_CLICK_HINTS[right]
         scroll_hint = "Tres dedos · mueve arriba o abajo"
-        pause_hint = "Puño 0,6 s para pausar · palma 0,6 s para volver"
+        if self._config.gesture.pause_with_gestures:
+            pause_icon = "✊"
+            pause_title = "Pausa / reanudar"
+            pause_hint = "Puño 0,6 s para pausar · palma 0,6 s para volver"
+        else:
+            pause_icon = "⏸️"
+            pause_title = "Pausa"
+            pause_hint = "Botón «Pausar», bandeja o Ctrl + Alt + Espacio"
         if two_hands:
             move_hint = f"Solo el índice extendido con la mano {pointer}"
             left_hint = f"Con la mano {action}: {left_hint}"
@@ -1060,7 +1096,8 @@ class MainWindow(QMainWindow):
             drag_fold = f"Con la mano {action}: {drag_fold[0].lower()}{drag_fold[1:]}"
             right_hint = f"Con la mano {action}: {right_hint[0].lower()}{right_hint[1:]}"
             scroll_hint = f"Con la mano {action}: {scroll_hint[0].lower()}{scroll_hint[1:]}"
-            pause_hint = f"Con la mano {action}: {pause_hint[0].lower()}{pause_hint[1:]}"
+            if self._config.gesture.pause_with_gestures:
+                pause_hint = f"Con la mano {action}: {pause_hint[0].lower()}{pause_hint[1:]}"
         entries: list[tuple[str, str, str]] = [
             ("☝️", "Mover puntero", move_hint),
             (_TRIGGER_ICONS[left], "Clic izquierdo", left_hint),
@@ -1073,7 +1110,7 @@ class MainWindow(QMainWindow):
             [
                 (_TRIGGER_ICONS[right], "Clic derecho", right_hint),
                 ("🖐️", "Scroll", scroll_hint),
-                ("✊", "Pausa / reanudar", pause_hint),
+                (pause_icon, pause_title, pause_hint),
             ]
         )
         return entries

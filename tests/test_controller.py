@@ -524,6 +524,44 @@ def test_controller_toggle_pause_and_explicit_pause_resume(
         h.controller.stop()
 
 
+def test_controller_gesture_pause_is_opt_in_and_applies_live(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = make_harness(monkeypatch, tmp_path)
+    point = SyntheticHand(pose="point")
+    fist = SyntheticHand(pose="fist")
+    h.detector.current = point.observation()
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        assert h.controller.latest_snapshot().pause_with_gestures is False
+
+        # Por defecto el puño mantenido no pausa.
+        h.detector.current = fist.observation()
+        time.sleep(0.9)
+        snap = h.controller.latest_snapshot()
+        assert snap.paused is False
+        assert snap.pause_with_gestures is False
+
+        # Al activar la opción, el puño mantenido pausa y se guarda.
+        h.controller.set_pause_with_gestures(True)
+        assert wait_until(lambda: h.controller.latest_snapshot().pause_with_gestures)
+        assert wait_until(lambda: h.controller.latest_snapshot().paused, timeout=3.0)
+        assert load_config(tmp_path / "config.json").gesture.pause_with_gestures is True
+        assert h.controller.latest_snapshot().gesture is Gesture.PAUSED
+
+        # Al desactivarla y reanudar desde el control, el puño ya no pausa.
+        h.controller.set_pause_with_gestures(False)
+        h.controller.set_paused(False)
+        assert wait_until(lambda: not h.controller.latest_snapshot().paused)
+        assert wait_until(lambda: not h.controller.latest_snapshot().pause_with_gestures)
+        time.sleep(0.4)
+        assert h.controller.latest_snapshot().paused is False
+        assert load_config(tmp_path / "config.json").gesture.pause_with_gestures is False
+    finally:
+        h.controller.stop()
+
+
 # ------------------------------------------------------------- calibración
 def test_controller_calibration_pauses_and_exposes_probe(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path

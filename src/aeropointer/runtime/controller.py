@@ -95,6 +95,7 @@ class RuntimeSnapshot:
     gesture: Gesture = Gesture.NO_HAND
     hold_action: HoldAction | None = None
     hold_progress: float = 0.0
+    pause_with_gestures: bool = False
     hand_present: bool = False
     hand_mode: HandMode = HandMode.SINGLE
     pointer_hand: HandSide = HandSide.RIGHT
@@ -297,6 +298,12 @@ class RuntimeController:
         config.gesture = replace(config.gesture, scroll_gain=float(gain))
         self._commit(config)
 
+    def set_pause_with_gestures(self, enabled: bool) -> None:
+        """Activa o desactiva la pausa opcional por puño/palma."""
+        config = self.config
+        config.gesture = replace(config.gesture, pause_with_gestures=bool(enabled))
+        self._commit(config)
+
     def set_active_region(self, region: ActiveRegion) -> None:
         config = self.config
         config.pointer = config.pointer.with_region(region).sanitized()
@@ -367,10 +374,12 @@ class RuntimeController:
             actions = self._config.actions
             hand_mode = self._config.hand_mode
             pointer_hand = self._config.pointer_hand
+            pause_with_gestures = self._config.gesture.pause_with_gestures
         return RuntimeSnapshot(
             loading=True,
             notice=notice,
             simulated=simulated,
+            pause_with_gestures=pause_with_gestures,
             hand_mode=hand_mode,
             pointer_hand=pointer_hand,
             active_region=region,
@@ -446,6 +455,7 @@ class RuntimeController:
                 notice="",
                 simulated=output.simulated,
                 paused=engine.paused,
+                pause_with_gestures=engine.settings.pause_with_gestures,
                 hand_mode=hand_mode,
                 pointer_hand=pointer_hand,
                 active_region=region,
@@ -599,6 +609,7 @@ class RuntimeController:
                     gesture=result.gesture,
                     hold_action=result.hold_action,
                     hold_progress=result.hold_progress,
+                    pause_with_gestures=engine.settings.pause_with_gestures,
                     hand_present=result.hand_present,
                     hand_mode=hand_mode,
                     pointer_hand=pointer_hand,
