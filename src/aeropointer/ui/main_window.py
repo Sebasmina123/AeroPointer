@@ -353,6 +353,15 @@ class MainWindow(QMainWindow):
         buttons.addWidget(self.restart_button, 1)
         ctl.addLayout(buttons)
 
+        self.shutdown_button = QPushButton("Cerrar app")
+        self.shutdown_button.setMinimumHeight(38)
+        self.shutdown_button.setProperty("variant", "danger")
+        self.shutdown_button.setToolTip(
+            "Cerrar AeroPointer por completo; no se queda en la bandeja del sistema"
+        )
+        self.shutdown_button.clicked.connect(self._quit_app)
+        ctl.addWidget(self.shutdown_button)
+
         pause_gestures_row = QHBoxLayout()
         pause_gestures_row.setSpacing(10)
         pause_gestures_text = QVBoxLayout()

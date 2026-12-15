@@ -49,7 +49,7 @@ AeroPointer convierte la webcam en un dispositivo de entrada. Detecta los puntos
 - **Modo dos manos opcional**: una mano mueve el puntero y la otra hace clic, arrastra y scroll. Tú eliges qué mano es cuál en la tarjeta **Manos**; el modo de una mano sigue siendo el de por defecto.
 - **Modo simulación por defecto**: al abrir la app tu mouse **no** se mueve hasta que lo actives expresamente.
 - **HUD flotante**: vista previa y gesto actual siempre encima, incluso con otra aplicación a pantalla completa.
-- **Bandeja del sistema**: el panel se puede ocultar y AeroPointer sigue trabajando en segundo plano.
+- **Bandeja del sistema**: el panel se puede ocultar y AeroPointer sigue trabajando en segundo plano; el botón **Cerrar app** del panel lo apaga por completo.
 - **Aviso de cámara lenta**: si la cámara baja de ~15 FPS, el panel avisa para que el puntero no parezca ir a tirones.
 - **100 % local**: el modelo se descarga una vez y todo el procesamiento ocurre en tu equipo.
 
@@ -179,7 +179,7 @@ aeropointer
 7. **Para pausar**: pulsa **Pausar**, elige **Pausar** en la bandeja o usa `Ctrl + Alt + Espacio`. Para volver, pulsa **Reanudar** o repite el atajo. Si activaste **Pausar con gestos**, también funcionan el puño y la palma mantenidos ~0,6 s.
 8. **Ajusta la sensación**: **Estabilización** reduce el temblor en reposo, **Suavizado** regula la reacción del filtro y **Velocidad de scroll** la rueda. Se aplican al instante y se guardan solos.
 9. **HUD flotante**: puedes activarlo o desactivarlo desde el panel o desde la bandeja. Arrástralo por cualquier zona libre para colocarlo donde quieras.
-10. **Cerrar**: la «X» oculta el panel en la bandeja del sistema; para salir del todo usa **Salir** en el menú de la bandeja.
+10. **Cerrar**: la «X» oculta el panel en la bandeja del sistema y AeroPointer sigue activo en segundo plano. Para apagarlo del todo, pulsa **Cerrar app** en la tarjeta **Control del mouse** (o **Salir** en el menú de la bandeja).
 
 ### Consejos para que los gestos respondan bien
 

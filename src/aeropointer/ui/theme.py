@@ -150,6 +150,14 @@ def build_stylesheet() -> str:
         padding: 9px 10px;
     }}
     QPushButton[variant="ghost"]:hover {{ background: #172331; color: {TEXT}; }}
+    QPushButton[variant="danger"] {{
+        background: #2A1620; border: 1px solid #6E2B3A; color: #FFA3AF;
+    }}
+    QPushButton[variant="danger"]:hover {{ background: #3A1B29; border-color: {DANGER}; color: #FFC0C8; }}
+    QPushButton[variant="danger"]:pressed {{ background: #4A2234; }}
+    QPushButton[variant="danger"]:disabled {{
+        background: #1D141B; border-color: #3A2430; color: #6E5260;
+    }}
     QPushButton#hudClose {{
         background: transparent; border: none; border-radius: 11px; padding: 0;
         font-size: 17px; font-weight: 600; color: #8EA3BA; min-width: 22px; max-width: 22px;

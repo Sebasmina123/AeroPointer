@@ -108,6 +108,9 @@ def test_main_window_builds_and_reacts_to_snapshots(
         assert window.real_toggle.isChecked() is False
         assert window.hud_toggle.isChecked() is True
         assert window.pause_gestures_toggle.isChecked() is False
+        assert window.shutdown_button.text() == "Cerrar app"
+        assert window.shutdown_button.isEnabled() is True
+        assert "por completo" in window.shutdown_button.toolTip()
         assert window._hud.isVisible() is True
         assert window.smoothing_slider.value() == 60
         assert window.smoothing_value.text() == "60"
@@ -134,6 +137,8 @@ def test_main_window_builds_and_reacts_to_snapshots(
         assert window.mode_pill.text() == "Iniciando…"
         assert window.real_toggle.isEnabled() is False
         assert window.calibrate_button.isEnabled() is False
+        # El cierre definitivo debe estar disponible incluso al cargar o fallar.
+        assert window.shutdown_button.isEnabled() is True
 
         live = RuntimeSnapshot(
             running=True,
@@ -277,6 +282,33 @@ def test_main_window_pause_button_toggles_controller(
         assert window.pause_button.isEnabled() is False
         assert controller._pause_ops  # se encoló la orden de pausa
         qapp.processEvents()
+    finally:
+        window.shutdown()
+        window._hud.close()
+
+
+def test_main_window_close_button_quits_app_completely(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = AppConfig()
+    controller = RuntimeController(config, config_file=tmp_path / "config.json")
+    bridge = RuntimeBridge()
+    window = MainWindow(controller, bridge, config)
+    calls: list[str] = []
+
+    def fake_quit(self: QApplication) -> None:
+        calls.append("app.quit")
+
+    monkeypatch.setattr(controller, "shutdown", lambda: calls.append("controller.shutdown"))
+    monkeypatch.setattr(QApplication, "quit", fake_quit)
+    try:
+        window._hud.show()
+        window.shutdown_button.click()
+        qapp.processEvents()
+
+        assert calls == ["controller.shutdown", "app.quit"]
+        assert window._quitting is True
+        assert window._hud.isHidden()
     finally:
         window.shutdown()
         window._hud.close()
