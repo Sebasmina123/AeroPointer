@@ -1,0 +1,780 @@
+"""Ventana principal (panel de control) de AeroPointer."""
+
+from __future__ import annotations
+
+import time
+
+import numpy as np
+from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QCloseEvent, QImage
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSlider,
+    QStyle,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
+)
+
+from aeropointer import __version__
+from aeropointer.config import AppConfig
+from aeropointer.runtime.controller import RuntimeController, RuntimeSnapshot
+from aeropointer.ui.calibration import CalibrationDialog
+from aeropointer.ui.hud import HUD
+from aeropointer.ui.presentation import (
+    HOTKEY_LABEL,
+    gesture_display,
+    mode_pill,
+    output_label,
+    region_text,
+)
+from aeropointer.ui.theme import make_app_icon, make_app_pixmap
+from aeropointer.ui.widgets import (
+    CameraView,
+    GestureRow,
+    MetricTile,
+    StatusPill,
+    ToggleSwitch,
+    card,
+    key_cap,
+)
+
+
+class RuntimeBridge(QObject):
+    """Convierte los callbacks del worker (hilo aparte) en señales de Qt."""
+
+    snapshot_received = Signal(object)
+    frame_received = Signal(object)
+
+    def handle_snapshot(self, snapshot: RuntimeSnapshot) -> None:
+        self.snapshot_received.emit(snapshot)
+
+    def handle_preview(self, preview: np.ndarray) -> None:
+        self.frame_received.emit(preview)
+
+
+class MainWindow(QMainWindow):
+    """Panel de control con vista previa, estado, ajustes y guía de gestos."""
+
+    preview_ready = Signal(object)
+
+    def __init__(
+        self,
+        controller: RuntimeController,
+        bridge: RuntimeBridge,
+        config: AppConfig,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._controller = controller
+        self._bridge = bridge
+        self._config = config
+        self._snap: RuntimeSnapshot = controller.latest_snapshot()
+        self._current_image: QImage | None = None
+        self._pending_simulated: bool | None = None
+        self._pause_cooldown_until = 0.0
+        self._tray: QSystemTrayIcon | None = None
+        self._tray_pause_action: QAction | None = None
+        self._tray_hud_action: QAction | None = None
+        self._tray_hint_shown = False
+        self._quitting = False
+
+        self.setWindowTitle("AeroPointer")
+        self.setWindowIcon(make_app_icon())
+        self.resize(1260, 840)
+        self.setMinimumSize(1100, 740)
+
+        self._hud = HUD()
+        self._hud.close_requested.connect(self._on_hud_close_requested)
+
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.timeout.connect(self._refresh_controls)
+
+        self._smoothing_timer = QTimer(self)
+        self._smoothing_timer.setSingleShot(True)
+        self._smoothing_timer.timeout.connect(self._commit_smoothing)
+
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setSingleShot(True)
+        self._scroll_timer.timeout.connect(self._commit_scroll)
+
+        self._build_ui()
+        self._init_controls_from_config()
+
+        self._bridge.snapshot_received.connect(self.on_snapshot)
+        self._bridge.frame_received.connect(self.on_frame)
+
+        self._setup_tray()
+
+        if config.show_hud:
+            self._hud.show()
+            self._position_hud()
+        self.on_snapshot(self._snap)
+
+    # ------------------------------------------------------------------ montaje
+    def _build_ui(self) -> None:
+        central = QWidget()
+        central.setObjectName("root")
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(24, 18, 24, 14)
+        root.setSpacing(13)
+
+        root.addLayout(self._build_header())
+
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        body.addLayout(self._build_left_column(), 1)
+        body.addWidget(self._build_right_column())
+        root.addLayout(body, 1)
+
+        root.addLayout(self._build_footer())
+
+    def _build_header(self) -> QHBoxLayout:
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        logo = QLabel()
+        logo.setFixedSize(44, 44)
+        logo.setPixmap(
+            make_app_pixmap(88).scaled(
+                44,
+                44,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+        header.addWidget(logo)
+
+        titles = QVBoxLayout()
+        titles.setSpacing(0)
+        title = QLabel("AeroPointer")
+        title.setProperty("role", "appTitle")
+        subtitle = QLabel("Tu mano, tu puntero.")
+        subtitle.setProperty("role", "appSubtitle")
+        titles.addWidget(title)
+        titles.addWidget(subtitle)
+        header.addLayout(titles)
+        header.addStretch(1)
+
+        self.mode_pill = StatusPill("Iniciando…", "neutral")
+        header.addWidget(self.mode_pill)
+        return header
+
+    def _build_left_column(self) -> QVBoxLayout:
+        left = QVBoxLayout()
+        left.setSpacing(12)
+
+        camera_card, cl = card()
+        camera_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top_title = QLabel("Vista de cámara")
+        top_title.setProperty("role", "cardTitle")
+        top.addWidget(top_title)
+        top.addStretch(1)
+        mirror_note = QLabel("Espejo activado")
+        mirror_note.setProperty("role", "small")
+        top.addWidget(mirror_note)
+        cl.addLayout(top)
+
+        self.camera_view = CameraView(
+            "Iniciando cámara…",
+            "La vista previa aparecerá en unos segundos.",
+            radius=14,
+        )
+        self.camera_view.setMinimumHeight(280)
+        cl.addWidget(self.camera_view, 1)
+        left.addWidget(camera_card, 1)
+
+        # Tira de gesto actual
+        strip = QFrame()
+        strip.setObjectName("gestureStrip")
+        strip_layout = QHBoxLayout(strip)
+        strip_layout.setContentsMargins(18, 13, 18, 13)
+        strip_layout.setSpacing(16)
+
+        gesture_text = QVBoxLayout()
+        gesture_text.setSpacing(1)
+        self.gesture_title = QLabel("Preparando todo")
+        self.gesture_title.setProperty("role", "gestureTitle")
+        self.gesture_hint = QLabel("Iniciando…")
+        self.gesture_hint.setProperty("role", "gestureHint")
+        self.gesture_hint.setWordWrap(True)
+        gesture_text.addWidget(self.gesture_title)
+        gesture_text.addWidget(self.gesture_hint)
+        strip_layout.addLayout(gesture_text, 1)
+
+        self.hold_box = QWidget()
+        hold_layout = QVBoxLayout(self.hold_box)
+        hold_layout.setContentsMargins(0, 0, 0, 0)
+        hold_layout.setSpacing(5)
+        self.hold_label = QLabel("Mantén el puño para pausar")
+        self.hold_label.setProperty("role", "small")
+        self.hold_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.hold_bar = QProgressBar()
+        self.hold_bar.setObjectName("holdBar")
+        self.hold_bar.setRange(0, 100)
+        self.hold_bar.setTextVisible(False)
+        self.hold_bar.setFixedWidth(190)
+        self.hold_bar.setFixedHeight(8)
+        hold_layout.addWidget(self.hold_label, 0, Qt.AlignmentFlag.AlignRight)
+        hold_layout.addWidget(self.hold_bar, 0, Qt.AlignmentFlag.AlignRight)
+        self.hold_box.hide()
+        strip_layout.addWidget(self.hold_box)
+        left.addWidget(strip)
+
+        metrics = QHBoxLayout()
+        metrics.setSpacing(10)
+        self.fps_tile = MetricTile("Rendimiento")
+        self.inference_tile = MetricTile("Inferencia")
+        self.output_tile = MetricTile("Salida")
+        metrics.addWidget(self.fps_tile, 1)
+        metrics.addWidget(self.inference_tile, 1)
+        metrics.addWidget(self.output_tile, 1)
+        left.addLayout(metrics)
+        return left
+
+    def _build_right_column(self) -> QScrollArea:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFixedWidth(410)
+        scroll.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 8, 0)
+        layout.setSpacing(12)
+
+        # ------------------------------------------------------------ Control
+        control_card, ctl = card()
+        control_title = QLabel("Control del mouse")
+        control_title.setProperty("role", "cardTitle")
+        ctl.addWidget(control_title)
+
+        real_row = QHBoxLayout()
+        real_row.setSpacing(10)
+        real_text = QVBoxLayout()
+        real_text.setSpacing(1)
+        real_label = QLabel("Control real del mouse")
+        real_label.setProperty("role", "controlLabel")
+        self.real_hint = QLabel("")
+        self.real_hint.setProperty("role", "controlHint")
+        self.real_hint.setWordWrap(True)
+        real_text.addWidget(real_label)
+        real_text.addWidget(self.real_hint)
+        real_row.addLayout(real_text, 1)
+        self.real_toggle = ToggleSwitch(False)
+        self.real_toggle.setToolTip("Activar o desactivar el control real del mouse")
+        real_row.addWidget(self.real_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
+        ctl.addLayout(real_row)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        self.pause_button = QPushButton("Pausar")
+        self.pause_button.setMinimumHeight(38)
+        self.pause_button.clicked.connect(self._on_pause_clicked)
+        self.restart_button = QPushButton("Reiniciar cámara")
+        self.restart_button.setMinimumHeight(38)
+        self.restart_button.clicked.connect(self._on_restart_clicked)
+        buttons.addWidget(self.pause_button, 1)
+        buttons.addWidget(self.restart_button, 1)
+        ctl.addLayout(buttons)
+
+        hud_row = QHBoxLayout()
+        hud_row.setSpacing(10)
+        hud_label = QLabel("HUD flotante")
+        hud_label.setProperty("role", "controlLabel")
+        hud_hint = QLabel("Vista previa siempre encima")
+        hud_hint.setProperty("role", "controlHint")
+        hud_row.addWidget(hud_label)
+        hud_row.addWidget(hud_hint)
+        hud_row.addStretch(1)
+        self.hud_toggle = ToggleSwitch(True)
+        self.hud_toggle.setToolTip("Mostrar u ocultar el HUD flotante")
+        hud_row.addWidget(self.hud_toggle)
+        ctl.addLayout(hud_row)
+        layout.addWidget(control_card)
+
+        # ------------------------------------------------------------ Ajustes
+        adjust_card, adj = card()
+        adjust_title = QLabel("Sensación de uso")
+        adjust_title.setProperty("role", "cardTitle")
+        adj.addWidget(adjust_title)
+
+        smooth_top = QHBoxLayout()
+        smooth_label = QLabel("Suavizado")
+        smooth_label.setProperty("role", "controlLabel")
+        self.smoothing_value = QLabel("50")
+        self.smoothing_value.setProperty("role", "sliderValue")
+        self.smoothing_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        smooth_top.addWidget(smooth_label)
+        smooth_top.addStretch(1)
+        smooth_top.addWidget(self.smoothing_value)
+        adj.addLayout(smooth_top)
+        self.smoothing_slider = QSlider(Qt.Orientation.Horizontal)
+        self.smoothing_slider.setRange(0, 100)
+        self.smoothing_slider.setToolTip("Más suavizado reduce el temblor; menos suavizado responde antes.")
+        adj.addWidget(self.smoothing_slider)
+        smooth_ends = QHBoxLayout()
+        reactive = QLabel("Reactivo")
+        reactive.setProperty("role", "small")
+        stable = QLabel("Estable")
+        stable.setProperty("role", "small")
+        smooth_ends.addWidget(reactive)
+        smooth_ends.addStretch(1)
+        smooth_ends.addWidget(stable)
+        adj.addLayout(smooth_ends)
+
+        scroll_top = QHBoxLayout()
+        scroll_label = QLabel("Velocidad de scroll")
+        scroll_label.setProperty("role", "controlLabel")
+        self.scroll_value = QLabel("18")
+        self.scroll_value.setProperty("role", "sliderValue")
+        self.scroll_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        scroll_top.addWidget(scroll_label)
+        scroll_top.addStretch(1)
+        scroll_top.addWidget(self.scroll_value)
+        adj.addLayout(scroll_top)
+        self.scroll_slider = QSlider(Qt.Orientation.Horizontal)
+        self.scroll_slider.setRange(6, 36)
+        self.scroll_slider.setToolTip("Notchas de rueda por cada movimiento de la mano con tres dedos.")
+        adj.addWidget(self.scroll_slider)
+
+        self.region_label = QLabel("")
+        self.region_label.setProperty("role", "small")
+        self.region_label.setWordWrap(True)
+        adj.addWidget(self.region_label)
+
+        adjust_buttons = QHBoxLayout()
+        adjust_buttons.setSpacing(8)
+        self.calibrate_button = QPushButton("Calibrar zona")
+        self.calibrate_button.setProperty("variant", "outline")
+        self.calibrate_button.clicked.connect(self._open_calibration)
+        self.reset_button = QPushButton("Restablecer")
+        self.reset_button.setProperty("variant", "ghost")
+        self.reset_button.clicked.connect(self._on_reset_clicked)
+        adjust_buttons.addWidget(self.calibrate_button, 1)
+        adjust_buttons.addWidget(self.reset_button)
+        adj.addLayout(adjust_buttons)
+        layout.addWidget(adjust_card)
+
+        # ------------------------------------------------------------ Guía
+        guide_card, gd = card()
+        guide_title = QLabel("Guía de gestos")
+        guide_title.setProperty("role", "cardTitle")
+        gd.addWidget(guide_title)
+        gd.setSpacing(4)
+        guide_rows = [
+            ("☝️", "Mover puntero", "Solo el índice extendido"),
+            ("🤏", "Clic izquierdo", "Pinza pulgar–índice · doble pinza = doble clic"),
+            ("🤏", "Arrastrar", "Mantén la pinza y mueve la mano"),
+            ("✌️", "Clic derecho", "Toque con índice y medio"),
+            ("🖐️", "Scroll", "Tres dedos · mueve arriba o abajo"),
+            ("✊", "Pausa / reanudar", "Puño 0,6 s para pausar · palma 0,6 s para volver"),
+        ]
+        for icon, title, hint in guide_rows:
+            gd.addWidget(GestureRow(icon, title, hint))
+        layout.addWidget(guide_card)
+        layout.addStretch(1)
+
+        scroll.setWidget(content)
+        return scroll
+
+    def _build_footer(self) -> QHBoxLayout:
+        footer = QHBoxLayout()
+        footer.setSpacing(6)
+        emergency = QLabel("Emergencia:")
+        emergency.setProperty("role", "small")
+        footer.addWidget(emergency)
+        for part in ("Ctrl", "Alt", "Espacio"):
+            footer.addWidget(key_cap(part))
+        emergency_hint = QLabel("pausa o reanuda al instante")
+        emergency_hint.setProperty("role", "small")
+        footer.addWidget(emergency_hint)
+        footer.addStretch(1)
+        privacy = QLabel(f"◉  Todo se procesa en tu equipo  ·  v{__version__}")
+        privacy.setProperty("role", "small")
+        footer.addWidget(privacy)
+        return footer
+
+    # ------------------------------------------------------------- configuración
+    def _init_controls_from_config(self) -> None:
+        cfg = self._config
+        self.smoothing_slider.blockSignals(True)
+        self.smoothing_slider.setValue(cfg.pointer.smoothing)
+        self.smoothing_slider.blockSignals(False)
+        self.smoothing_value.setText(str(cfg.pointer.smoothing))
+        self.smoothing_slider.valueChanged.connect(self._on_smoothing_changed)
+
+        self.scroll_slider.blockSignals(True)
+        self.scroll_slider.setValue(round(cfg.gesture.scroll_gain))
+        self.scroll_slider.blockSignals(False)
+        self.scroll_value.setText(str(round(cfg.gesture.scroll_gain)))
+        self.scroll_slider.valueChanged.connect(self._on_scroll_changed)
+
+        self.hud_toggle.set_checked_silently(cfg.show_hud)
+        self.hud_toggle.toggled.connect(self._on_hud_toggled)
+        self.real_toggle.toggled.connect(self._on_real_toggled)
+        self.region_label.setText(region_text(cfg.pointer.active_region))
+
+    # ------------------------------------------------------------------ bandeja
+    def _setup_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        tray = QSystemTrayIcon(make_app_icon(), self)
+        tray.setToolTip("AeroPointer")
+
+        menu = QMenu()
+        open_action = menu.addAction("Abrir panel")
+        open_action.triggered.connect(self._show_window)
+        self._tray_pause_action = menu.addAction("Pausar")
+        self._tray_pause_action.triggered.connect(self._on_pause_clicked)
+        self._tray_hud_action = menu.addAction("Mostrar HUD")
+        self._tray_hud_action.setCheckable(True)
+        self._tray_hud_action.setChecked(self._config.show_hud)
+        self._tray_hud_action.triggered.connect(self._on_tray_hud_toggled)
+        menu.addSeparator()
+        quit_action = menu.addAction("Salir")
+        quit_action.triggered.connect(self._quit_app)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self._tray = tray
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self._show_window()
+
+    def _on_tray_hud_toggled(self, checked: bool) -> None:
+        self.hud_toggle.set_checked_silently(checked)
+        self._apply_hud_visibility(checked)
+
+    def _show_window(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _quit_app(self) -> None:
+        self._quitting = True
+        self._controller.shutdown()
+        self._hud.close()
+        if self._tray is not None:
+            self._tray.hide()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def shutdown(self) -> None:
+        """Llamado al salir de la aplicación."""
+        self._controller.shutdown()
+        self._hud.close()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        tray_available = self._tray is not None and self._tray.isVisible()
+        if self._quitting or not tray_available:
+            self._quitting = True
+            self._controller.shutdown()
+            self._hud.close()
+            super().closeEvent(event)
+            return
+        event.ignore()
+        self.hide()
+        if not self._tray_hint_shown and self._tray is not None:
+            self._tray_hint_shown = True
+            self._tray.showMessage(
+                "AeroPointer sigue activo",
+                "El panel se ocultó en la bandeja del sistema. El HUD flotante permanece visible.",
+                QSystemTrayIcon.MessageIcon.Information,
+                3500,
+            )
+
+    # ----------------------------------------------------------- señales runtime
+    def on_frame(self, preview_bgr: np.ndarray) -> None:
+        try:
+            height, width = preview_bgr.shape[:2]
+            image = QImage(
+                preview_bgr.data,
+                width,
+                height,
+                int(preview_bgr.strides[0]),
+                QImage.Format.Format_BGR888,
+            ).copy()
+        except Exception:
+            return
+        self._current_image = image
+        self.camera_view.set_image(image)
+        self._hud.set_frame(image)
+        self.preview_ready.emit(image)
+
+    def on_snapshot(self, snapshot: RuntimeSnapshot) -> None:
+        self._snap = snapshot
+        mode = snapshot.mode
+        label, tone = mode_pill(snapshot)
+        self.mode_pill.set_state(label, tone)
+
+        info = gesture_display(snapshot)
+        self.gesture_title.setText(info.title)
+        self.gesture_hint.setText(info.hint)
+        if info.hold_text:
+            self.hold_box.show()
+            self.hold_label.setText(info.hold_text)
+            self._set_property(self.hold_bar, "tone", info.hold_tone)
+            self.hold_bar.setValue(round(info.hold_progress * 100))
+            self._repolish(self.hold_bar)
+        else:
+            self.hold_box.hide()
+
+        # Vista previa / placeholder
+        if mode == "loading":
+            self._current_image = None
+            detail = (
+                "La primera vez se descarga el modelo de manos (unos 8 MB)."
+                if "Descargando" in (snapshot.notice or "")
+                else ""
+            )
+            self.camera_view.set_placeholder(snapshot.notice or "Iniciando…", detail)
+        elif mode == "error":
+            self._current_image = None
+            self.camera_view.set_placeholder(
+                "No se pudo iniciar la cámara",
+                f"{snapshot.error}\n\nComprueba que la webcam esté conectada y libre, y pulsa «Reiniciar cámara».",
+            )
+        elif not snapshot.running:
+            self._current_image = None
+            self.camera_view.set_placeholder(
+                "Cámara detenida",
+                "Pulsa «Reiniciar cámara» para volver a empezar.",
+            )
+
+        # Interruptor de control real (sincronizado sin pisar una solicitud pendiente)
+        if self._pending_simulated is not None and (
+            snapshot.simulated == self._pending_simulated
+            or snapshot.error is not None
+            or (not snapshot.running and not snapshot.loading)
+        ):
+            self._pending_simulated = None
+        if self._pending_simulated is None:
+            desired = not snapshot.simulated
+            if self.real_toggle.isChecked() != desired:
+                self.real_toggle.set_checked_silently(desired)
+        self.real_toggle.setEnabled(
+            snapshot.running and not snapshot.loading and self._pending_simulated is None
+        )
+
+        if self._pending_simulated is False:
+            hint = "Activando control real…"
+            hint_state = "pending"
+        elif self._pending_simulated is True:
+            hint = "Volviendo a simulación…"
+            hint_state = "pending"
+        elif snapshot.error and not snapshot.running:
+            hint = "Sin conexión con la cámara."
+            hint_state = "error"
+        elif snapshot.simulated:
+            hint = "Desactivado = simulación segura. El mouse no se mueve."
+            hint_state = "idle"
+        else:
+            hint = f"Activo: tu mano controla el mouse. Emergencia: {HOTKEY_LABEL}."
+            hint_state = "live"
+        self.real_hint.setText(hint)
+        self._set_property(self.real_hint, "state", hint_state)
+
+        # Botones
+        now = time.monotonic()
+        can_control = snapshot.running and not snapshot.loading and snapshot.error is None
+        self.pause_button.setText("Reanudar" if snapshot.paused else "Pausar")
+        style = self.style()
+        if style is not None:
+            pixmap = style.standardIcon(
+                QStyle.StandardPixmap.SP_MediaPlay if snapshot.paused else QStyle.StandardPixmap.SP_MediaPause
+            )
+            self.pause_button.setIcon(pixmap)
+            self.pause_button.setIconSize(QSize(14, 14))
+        self.pause_button.setEnabled(can_control and now >= self._pause_cooldown_until)
+        self.restart_button.setEnabled(not snapshot.loading)
+        self.calibrate_button.setEnabled(can_control)
+
+        # Métricas
+        if snapshot.running:
+            self.fps_tile.set_value(f"{snapshot.fps:.0f} FPS" if snapshot.fps > 0.5 else "—")
+            self.inference_tile.set_value(f"{snapshot.inference_ms:.1f} ms")
+            self.output_tile.set_value(output_label(snapshot))
+        else:
+            self.fps_tile.set_value("—")
+            self.inference_tile.set_value("—")
+            self.output_tile.set_value(output_label(snapshot))
+
+        self.region_label.setText(region_text(snapshot.active_region))
+
+        # Bandeja
+        if self._tray_pause_action is not None:
+            self._tray_pause_action.setText("Reanudar" if snapshot.paused else "Pausar")
+        if self._tray_hud_action is not None:
+            self._tray_hud_action.setChecked(self.hud_toggle.isChecked())
+
+        self._hud.update_snapshot(snapshot)
+
+    @staticmethod
+    def _set_property(widget: QWidget, name: str, value: object) -> None:
+        if widget.property(name) != value:
+            widget.setProperty(name, value)
+            style = widget.style()
+            if style is not None:
+                style.unpolish(widget)
+                style.polish(widget)
+            widget.update()
+
+    @staticmethod
+    def _repolish(widget: QWidget) -> None:
+        style = widget.style()
+        if style is not None:
+            style.unpolish(widget)
+            style.polish(widget)
+        widget.update()
+
+    # -------------------------------------------------------------- interacciones
+    def _refresh_controls(self) -> None:
+        self.on_snapshot(self._snap)
+
+    def _on_pause_clicked(self) -> None:
+        self._pause_cooldown_until = time.monotonic() + 0.28
+        self.pause_button.setEnabled(False)
+        self._controller.toggle_pause()
+        self._refresh_timer.start(300)
+
+    def _on_restart_clicked(self) -> None:
+        self._pending_simulated = None
+        self._current_image = None
+        self.camera_view.set_placeholder("Reiniciando cámara…", "Puede tardar unos segundos.")
+        self._hud.preview.set_placeholder("Reiniciando cámara…", "")
+        self.pause_button.setEnabled(False)
+        self.calibrate_button.setEnabled(False)
+        self._controller.restart()
+
+    def _on_real_toggled(self, checked: bool) -> None:
+        if not checked:
+            self._pending_simulated = True
+            self.real_toggle.setEnabled(False)
+            self._controller.set_simulated(True)
+            return
+
+        box = QMessageBox(self)
+        box.setWindowTitle("Activar control real del mouse")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText("¿Quieres que tu mano empiece a controlar el mouse?")
+        box.setInformativeText(
+            "Mientras esté activo, tus gestos moverán el cursor y harán clic en las aplicaciones "
+            "que tengas abiertas.\n\n"
+            f"Para detenerlo al instante pulsa {HOTKEY_LABEL}, o desactiva el interruptor "
+            "«Control real del mouse» en este panel.\n\n"
+            "Si es tu primera vez, prueba antes el modo simulación y calibra tu zona."
+        )
+        activate = box.addButton("Activar control real", QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        if box.clickedButton() is not activate:
+            self.real_toggle.set_checked_silently(False)
+            return
+        # El interruptor activado significa "control real" → simulated=False.
+        self._pending_simulated = False
+        self.real_toggle.setEnabled(False)
+        self.real_hint.setText("Activando control real…")
+        self._set_property(self.real_hint, "state", "pending")
+        self._controller.set_simulated(False)
+
+    def _on_smoothing_changed(self, value: int) -> None:
+        self.smoothing_value.setText(str(value))
+        self._smoothing_timer.start(180)
+
+    def _commit_smoothing(self) -> None:
+        self._controller.set_smoothing(self.smoothing_slider.value())
+        self._config = self._controller.config
+
+    def _on_scroll_changed(self, value: int) -> None:
+        self.scroll_value.setText(str(value))
+        self._scroll_timer.start(180)
+
+    def _commit_scroll(self) -> None:
+        self._controller.set_scroll_gain(float(self.scroll_slider.value()))
+        self._config = self._controller.config
+
+    def _on_reset_clicked(self) -> None:
+        self._controller.reset_pointer_settings()
+        self._config = self._controller.config
+        self.smoothing_slider.blockSignals(True)
+        self.smoothing_slider.setValue(self._config.pointer.smoothing)
+        self.smoothing_slider.blockSignals(False)
+        self.smoothing_value.setText(str(self._config.pointer.smoothing))
+        self.scroll_slider.blockSignals(True)
+        self.scroll_slider.setValue(round(self._config.gesture.scroll_gain))
+        self.scroll_slider.blockSignals(False)
+        self.scroll_value.setText(str(round(self._config.gesture.scroll_gain)))
+        self.region_label.setText(region_text(self._config.pointer.active_region))
+
+    # ------------------------------------------------------------------- HUD
+    def _on_hud_toggled(self, checked: bool) -> None:
+        self._apply_hud_visibility(checked)
+
+    def _apply_hud_visibility(self, visible: bool) -> None:
+        if visible:
+            self._hud.update_snapshot(self._snap)
+            if self._current_image is not None:
+                self._hud.set_frame(self._current_image)
+            self._position_hud()
+            self._hud.show()
+            self._hud.raise_()
+        else:
+            self._hud.hide()
+        self._controller.set_show_hud(visible)
+        self._config = self._controller.config
+        if self._tray_hud_action is not None:
+            self._tray_hud_action.setChecked(visible)
+
+    def _on_hud_close_requested(self) -> None:
+        self.hud_toggle.set_checked_silently(False)
+        self._apply_hud_visibility(False)
+
+    def _position_hud(self) -> None:
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        self._hud.adjustSize()
+        x = area.right() - self._hud.width() - 18
+        y = area.top() + 24
+        self._hud.move(QPoint(max(area.left(), x), y))
+
+    # ---------------------------------------------------------- calibración
+    def _open_calibration(self) -> None:
+        snapshot = self._snap
+        if not snapshot.running or snapshot.loading:
+            return
+        dialog = CalibrationDialog(self._controller, self)
+        self._controller.set_calibration_mode(True)
+        try:
+            result = dialog.exec()
+        finally:
+            self._controller.set_calibration_mode(False)
+        if result == QDialog.DialogCode.Accepted and dialog.region is not None:
+            self._controller.set_active_region(dialog.region)
+            self._config = self._controller.config
+            self.region_label.setText(region_text(dialog.region))
