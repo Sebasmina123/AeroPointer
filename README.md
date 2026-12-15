@@ -13,6 +13,12 @@ Controla el mouse de Windows con gestos de la mano frente a la webcam. Sin hardw
 [![MediaPipe](https://img.shields.io/badge/Visi%C3%B3n-MediaPipe-0097A7)](https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker)
 [![License: MIT](https://img.shields.io/badge/Licencia-MIT-yellow.svg)](LICENSE)
 
+<br>
+
+<img src="docs/assets/screenshot.png" alt="Panel de AeroPointer en modo simulación con una vista previa ilustrativa" width="860">
+
+<sub>Vista previa ilustrativa en modo simulación: la imagen de la cámara es sintética; la tuya nunca sale de tu equipo.</sub>
+
 </div>
 
 ---
