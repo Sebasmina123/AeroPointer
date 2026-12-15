@@ -55,11 +55,16 @@ class GestureSettings:
     right_tap_total_max_ms: int = 1000
     right_tap_cooldown_ms: int = 220
 
-    # Tijera: índice y medio extendidos se cierran y se abren como tijeras.
-    # Distancia entre puntas normalizada por el tamaño de la palma.
-    scissor_close_ratio: float = 0.16
-    scissor_open_ratio: float = 0.28
-    scissor_debounce_ms: int = 35
+    # Tijera: índice y medio levantados se separan y se juntan como tijeras.
+    # La distancia entre puntas se normaliza por el tamaño de la palma. El
+    # umbral de cierre combina un mínimo absoluto con una fracción de la máxima
+    # apertura vista en el gesto, para adaptarse a distintas manos y ángulos.
+    scissor_open_ratio: float = 0.24
+    scissor_close_ratio: float = 0.20
+    scissor_relative_close: float = 0.55
+    scissor_max_close_ratio: float = 0.26
+    scissor_snap_drop: float = 0.09
+    scissor_debounce_ms: int = 30
 
     # Toque vertical: desde la pose de apuntar, el índice baja y vuelve a subir.
     # Las distancias se miden en alturas de fotograma. Un margen y un tiempo
@@ -95,8 +100,11 @@ class GestureSettings:
         vertical_decision = int(
             clamp(self.vertical_tap_decision_ms, 100, int(clamp(self.vertical_tap_max_ms, 150, 2500)))
         )
-        scissor_close = clamp(self.scissor_close_ratio, 0.04, 0.40)
-        scissor_open = clamp(self.scissor_open_ratio, scissor_close + 0.06, 0.80)
+        scissor_close = clamp(self.scissor_close_ratio, 0.06, 0.35)
+        scissor_max_close = clamp(self.scissor_max_close_ratio, scissor_close, 0.45)
+        scissor_open = clamp(self.scissor_open_ratio, scissor_close + 0.03, 0.90)
+        scissor_relative = clamp(self.scissor_relative_close, 0.25, 0.90)
+        scissor_snap = clamp(self.scissor_snap_drop, 0.02, 0.30)
         index_min = int(clamp(self.index_tap_down_min_ms, 10, 250))
         index_max = int(clamp(self.index_tap_down_max_ms, index_min + 20, 900))
         return replace(
@@ -111,8 +119,11 @@ class GestureSettings:
             right_tap_down_max_ms=int(clamp(self.right_tap_down_max_ms, 80, 800)),
             right_tap_total_max_ms=int(clamp(self.right_tap_total_max_ms, 200, 1500)),
             right_tap_cooldown_ms=int(clamp(self.right_tap_cooldown_ms, 0, 1000)),
-            scissor_close_ratio=scissor_close,
             scissor_open_ratio=scissor_open,
+            scissor_close_ratio=scissor_close,
+            scissor_relative_close=scissor_relative,
+            scissor_max_close_ratio=scissor_max_close,
+            scissor_snap_drop=scissor_snap,
             scissor_debounce_ms=int(clamp(self.scissor_debounce_ms, 10, 200)),
             vertical_tap_distance=vertical_distance,
             vertical_tap_max_distance=vertical_max,
@@ -268,6 +279,8 @@ class GestureEngine:
 
         self._scissor_phase = _ScissorPhase.IDLE
         self._scissor_t = 0.0
+        self._scissor_peak = 0.0
+        self._scissor_prev_gap = 0.0
 
     # ------------------------------------------------------------------ estado
     @property
@@ -281,6 +294,11 @@ class GestureEngine:
     @property
     def paused(self) -> bool:
         return self._paused
+
+    @property
+    def scissor_phase(self) -> str:
+        """Fase actual de la tijera para la guía visual de la vista previa."""
+        return self._scissor_phase.value
 
     def set_settings(self, settings: GestureSettings) -> None:
         self._settings = settings.sanitized()
@@ -373,6 +391,8 @@ class GestureEngine:
         self._vertical_reversing = False
         self._scissor_phase = _ScissorPhase.IDLE
         self._scissor_t = 0.0
+        self._scissor_peak = 0.0
+        self._scissor_prev_gap = 0.0
 
     # --------------------------------------------------------------- fotograma
     def process(self, obs: HandObservation | None, now: float) -> EngineResult:
@@ -838,58 +858,89 @@ class GestureEngine:
     def _process_scissor(self, f: HandFeatures, now: float) -> EngineResult | None:
         """Detecta el gesto de tijera: ✌️ que se cierra y se vuelve a abrir.
 
-        Solo actúa con índice y medio extendidos. Primero hay que mostrar los
-        dedos separados (tijera abierta); al juntar las puntas y mantenerlas
-        cerradas el tiempo de antirrebote se emite el clic. Para otro clic hay
-        que separarlas de nuevo, así que mantener los dedos juntos no repite
-        clics y dos cierres seguidos producen un doble clic natural.
+        Solo actúa con índice y medio levantados (aunque estén algo curvados al
+        juntar las puntas). Primero hay que mostrar los dedos separados (tijera
+        abierta); al juntar las puntas se emite el clic. El umbral de cierre se
+        adapta a la apertura máxima que haya mostrado la mano en el gesto: así
+        funciona tanto con manos que abren mucho como con ✌️ moderados o manos
+        pequeñas. Un cierre decidido dispara el clic en el mismo fotograma para
+        responder también con cámaras lentas (~10 FPS); un cierre justo en el
+        umbral exige el antirrebote. Para otro clic hay que separar los dedos de
+        nuevo, de modo que dos cierres seguidos hacen doble clic.
         """
         action = self._click_action(Trigger.SCISSOR)
         if action is None:
             self._scissor_phase = _ScissorPhase.IDLE
+            self._scissor_peak = 0.0
+            self._scissor_prev_gap = 0.0
             return None
-        if not f.is_two_fingers:
+        if not f.is_scissor_pose:
             self._scissor_phase = _ScissorPhase.IDLE
+            self._scissor_peak = 0.0
+            self._scissor_prev_gap = 0.0
             return None
 
         s = self._settings
         gap = f.scissor_ratio
+        prev_gap = self._scissor_prev_gap
         phase = self._scissor_phase
 
         if phase is _ScissorPhase.IDLE:
+            self._scissor_prev_gap = gap
             if gap >= s.scissor_open_ratio:
                 self._scissor_phase = _ScissorPhase.OPEN
+                self._scissor_peak = gap
             return None
 
         if phase is _ScissorPhase.WAIT_OPEN:
+            self._scissor_prev_gap = gap
             if gap >= s.scissor_open_ratio:
                 self._scissor_phase = _ScissorPhase.OPEN
+                self._scissor_peak = gap
             return None
 
+        # En OPEN/CLOSING recordamos la mayor separación vista en este gesto.
+        if gap > self._scissor_peak:
+            self._scissor_peak = gap
+        self._scissor_prev_gap = gap
+        close_limit = max(
+            s.scissor_close_ratio,
+            min(s.scissor_max_close_ratio, self._scissor_peak * s.scissor_relative_close),
+        )
+
+        clicked = False
         if phase is _ScissorPhase.OPEN:
-            if gap <= s.scissor_close_ratio:
-                self._scissor_phase = _ScissorPhase.CLOSING
-                self._scissor_t = now
-            return None
+            if gap <= close_limit:
+                if prev_gap - gap >= s.scissor_snap_drop:
+                    # Cierre decidido: clic inmediato aunque el siguiente
+                    # fotograma tarde ~100 ms en llegar.
+                    clicked = True
+                else:
+                    self._scissor_phase = _ScissorPhase.CLOSING
+                    self._scissor_t = now
+            if not clicked:
+                return None
+        else:
+            # _ScissorPhase.CLOSING: las puntas deben seguir juntas el antirrebote.
+            if gap > close_limit:
+                self._scissor_phase = _ScissorPhase.OPEN
+                return None
+            if now - self._scissor_t < s.scissor_debounce_ms / 1000.0:
+                return None
+            clicked = True
 
-        # _ScissorPhase.CLOSING: las puntas deben seguir juntas el antirrebote.
-        if gap > s.scissor_close_ratio:
-            self._scissor_phase = _ScissorPhase.OPEN
-            return None
-        if now - self._scissor_t >= s.scissor_debounce_ms / 1000.0:
-            self._scissor_phase = _ScissorPhase.WAIT_OPEN
-            if self._click_action(Trigger.TWO_FINGER_TAP) is not None:
-                # La tijera también usa ✌️: si el usuario relaja los dedos hacia
-                # un puño justo después, no debe dispararse un clic derecho.
-                self._tap_phase = _TapPhase.COOLDOWN
-                self._tap_t = now
-            button, gesture = action
-            return EngineResult(
-                commands=(Click(button),),
-                gesture=gesture,
-                hand_present=True,
-            )
-        return None
+        self._scissor_phase = _ScissorPhase.WAIT_OPEN
+        if self._click_action(Trigger.TWO_FINGER_TAP) is not None:
+            # La tijera también usa ✌️: si el usuario relaja los dedos hacia
+            # un puño justo después, no debe dispararse un clic derecho.
+            self._tap_phase = _TapPhase.COOLDOWN
+            self._tap_t = now
+        button, gesture = action
+        return EngineResult(
+            commands=(Click(button),),
+            gesture=gesture,
+            hand_present=True,
+        )
 
     # ------------------------------------------------------------------- scroll
     def _process_scroll(self, f: HandFeatures, now: float) -> EngineResult | None:

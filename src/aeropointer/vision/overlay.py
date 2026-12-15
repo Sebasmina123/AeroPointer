@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import cv2
 import numpy as np
 
@@ -34,9 +36,52 @@ HAND_CONNECTIONS: tuple[tuple[int, int], ...] = (
 # Colores en BGR
 _ACCENT = (186, 208, 53)  # cian/turquesa de la marca
 _BONE = (240, 244, 248)
+_CLICK = (130, 235, 120)  # verde de confirmación
 _DARK = (18, 26, 36)
 _REGION = (120, 160, 70)
+_WARN = (70, 190, 250)  # ámbar de «cerrando»
 _WHITE = (245, 248, 252)
+
+
+@dataclass(frozen=True, slots=True)
+class ScissorGuide:
+    """Estado de la tijera que la vista previa usa para dar retroalimentación."""
+
+    # idle | open | closing | wait_open (clic recién disparado)
+    phase: str = "idle"
+    two_fingers: bool = False
+    middle_raised: bool = False
+
+
+def _badge(
+    image: np.ndarray,
+    text: str,
+    center_x: int,
+    center_y: int,
+    color: tuple[int, int, int],
+) -> None:
+    """Dibuja una etiqueta pequeña con fondo oscuro, dentro de la imagen."""
+    height, width = image.shape[:2]
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = 0.42
+    thickness = 1
+    (text_w, text_h), _ = cv2.getTextSize(text, font, scale, thickness)
+    box_w = text_w + 14
+    box_h = text_h + 12
+    x0 = max(4, min(width - box_w - 4, center_x - box_w // 2))
+    y0 = max(4, min(height - box_h - 4, center_y - box_h))
+    cv2.rectangle(image, (x0, y0), (x0 + box_w, y0 + box_h), _DARK, -1)
+    cv2.rectangle(image, (x0, y0), (x0 + box_w, y0 + box_h), color, 1, cv2.LINE_AA)
+    cv2.putText(
+        image,
+        text,
+        (x0 + 7, y0 + text_h + 6),
+        font,
+        scale,
+        color,
+        thickness,
+        cv2.LINE_AA,
+    )
 
 
 def _dashed_rect(
@@ -77,11 +122,14 @@ def render_preview(
     pointer_norm: tuple[float, float] | None = None,
     width: int = 640,
     height: int = 360,
+    scissor: ScissorGuide | None = None,
 ) -> np.ndarray:
     """Redimensiona el fotograma y dibuja zona activa, esqueleto y puntero virtual.
 
     ``frame_bgr`` ya debe venir en el sentido intuitivo (espejado horizontalmente).
-    El resultado es una imagen BGR de ``width`` x ``height``.
+    El resultado es una imagen BGR de ``width`` x ``height``. Si se pasa
+    ``scissor``, se marca la punta del dedo medio y se muestra el estado de la
+    tijera (lista, cerrando o clic) junto a las puntas de índice y medio.
     """
     preview = cv2.resize(frame_bgr, (width, height), interpolation=cv2.INTER_AREA)
 
@@ -117,6 +165,39 @@ def render_preview(
         # Resaltar la punta del índice, que es el puntero.
         idx_x, idx_y = points[8]
         cv2.circle(preview, (idx_x, idx_y), 8, _ACCENT, 2, cv2.LINE_AA)
+
+        if scissor is not None:
+            mid_x, mid_y = points[12]
+            # La «bolita» del dedo medio confirma que se está detectando el
+            # segundo dedo, igual que la del índice.
+            if scissor.middle_raised:
+                cv2.circle(preview, (mid_x, mid_y), 8, _ACCENT, 2, cv2.LINE_AA)
+
+            show_link = scissor.two_fingers or scissor.phase != "idle"
+            if show_link and scissor.middle_raised:
+                phase = scissor.phase
+                just_clicked = phase in ("wait_open", "clicked")
+                if just_clicked:
+                    color, label, thickness = _CLICK, "Clic", 3
+                elif phase == "closing":
+                    color, label, thickness = _WARN, "Cierra", 3
+                elif phase == "open":
+                    color, label, thickness = _ACCENT, "Tijera lista", 2
+                elif scissor.two_fingers:
+                    color, label, thickness = _BONE, "Separa y junta", 2
+                else:
+                    color, label, thickness = _BONE, "", 2
+                cv2.line(preview, (idx_x, idx_y), (mid_x, mid_y), color, thickness, cv2.LINE_AA)
+                if just_clicked:
+                    cv2.circle(preview, (idx_x, idx_y), 9, color, 3, cv2.LINE_AA)
+                    cv2.circle(preview, (mid_x, mid_y), 9, color, 3, cv2.LINE_AA)
+                if label:
+                    label_y = min(idx_y, mid_y) - 18
+                    if label_y < 26:
+                        # Si las puntas están cerca del borde superior, la
+                        # etiqueta se coloca debajo para no taparlas.
+                        label_y = max(idx_y, mid_y) + 30
+                    _badge(preview, label, (idx_x + mid_x) // 2, label_y, color)
 
     if pointer_norm is not None:
         px = round(pointer_norm[0] * (width - 1))

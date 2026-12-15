@@ -12,7 +12,7 @@ from aeropointer.ui.presentation import (
     region_text,
     trigger_hint,
 )
-from aeropointer.vision.overlay import render_preview
+from aeropointer.vision.overlay import ScissorGuide, render_preview
 from tests.conftest import SyntheticHand
 
 
@@ -128,9 +128,9 @@ def test_gesture_display_adapts_to_action_bindings() -> None:
         drag=DragMode.NONE,
     )
     scissor_left = gesture_display(snap(gesture=Gesture.LEFT_CLICK, actions=scissor_actions))
-    assert "abre y cierra" in scissor_left.hint.lower()
+    assert "separa y junta" in scissor_left.hint.lower()
     scissor_neutral = gesture_display(snap(gesture=Gesture.NEUTRAL, actions=scissor_actions))
-    assert "abre y cierra" in scissor_neutral.hint.lower()
+    assert "separa y junta" in scissor_neutral.hint.lower()
 
 
 def test_gesture_display_hold_progress_and_tone() -> None:
@@ -181,6 +181,48 @@ def test_render_preview_shape_and_overlay_changes_pixels() -> None:
     )
     assert drawn.shape == (180, 320, 3)
     assert np.count_nonzero(drawn != plain) > 100
+
+
+def test_render_preview_marks_middle_finger_and_scissor_states() -> None:
+    frame = np.full((360, 640, 3), 40, dtype=np.uint8)
+    hand = SyntheticHand(pose="two", scissor_ratio=0.40)
+    observation = hand.observation()
+    plain = render_preview(frame, observation, width=320, height=180)
+    for phase, two_fingers in (
+        ("idle", False),
+        ("idle", True),
+        ("open", True),
+        ("closing", True),
+        ("wait_open", True),
+        ("clicked", True),
+    ):
+        guide = ScissorGuide(phase=phase, two_fingers=two_fingers, middle_raised=True)
+        drawn = render_preview(
+            frame,
+            observation,
+            width=320,
+            height=180,
+            scissor=guide,
+        )
+        assert drawn.shape == (180, 320, 3)
+        # La guía añade la marca del dedo medio, el enlace y la etiqueta.
+        assert np.count_nonzero(drawn != plain) > 60
+
+    # Sin el dedo medio levantado no se dibuja la guía de tijera.
+    no_middle = render_preview(
+        frame,
+        SyntheticHand(pose="point").observation(),
+        width=320,
+        height=180,
+        scissor=ScissorGuide(phase="idle", two_fingers=False, middle_raised=False),
+    )
+    point_plain = render_preview(
+        frame,
+        SyntheticHand(pose="point").observation(),
+        width=320,
+        height=180,
+    )
+    assert np.array_equal(no_middle, point_plain)
 
 
 def test_render_preview_handles_empty_observation_gracefully() -> None:

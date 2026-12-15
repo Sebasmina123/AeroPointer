@@ -39,6 +39,7 @@ from aeropointer.core.types import (
     MoveTo,
     PointerCommand,
     Scroll,
+    Trigger,
 )
 from aeropointer.platform.base import MouseBackend
 from aeropointer.platform.factory import create_backend, create_emergency_hotkey
@@ -47,7 +48,7 @@ from aeropointer.runtime.pointer import ActiveRegion, PointerMapper, PointerOutp
 from aeropointer.vision.camera import CameraError, CameraStream
 from aeropointer.vision.detector import DetectorError, MediaPipeHandDetector
 from aeropointer.vision.model import ModelError, ensure_model
-from aeropointer.vision.overlay import render_preview
+from aeropointer.vision.overlay import ScissorGuide, render_preview
 
 logger = logging.getLogger(__name__)
 
@@ -486,6 +487,7 @@ class RuntimeController:
 
                 # Sonda para el asistente de calibración (independiente del motor).
                 probe = CalibrationProbe()
+                features = None
                 if observation is not None:
                     try:
                         features = HandGeometry(observation).features()
@@ -553,6 +555,23 @@ class RuntimeController:
                         except Exception:  # pragma: no cover
                             logger.exception("Error en el callback de estado")
 
+                scissor_guide: ScissorGuide | None = None
+                actions_now = engine.actions
+                if (
+                    not calibrating
+                    and observation is not None
+                    and features is not None
+                    and (
+                        actions_now.left_click is Trigger.SCISSOR
+                        or actions_now.right_click is Trigger.SCISSOR
+                    )
+                ):
+                    scissor_guide = ScissorGuide(
+                        phase=engine.scissor_phase,
+                        two_fingers=features.is_scissor_pose,
+                        middle_raised=features.middle_raised,
+                    )
+
                 preview = render_preview(
                     frame,
                     observation,
@@ -560,6 +579,7 @@ class RuntimeController:
                     pointer_norm=output.current_position(),
                     width=PREVIEW_WIDTH,
                     height=PREVIEW_HEIGHT,
+                    scissor=scissor_guide,
                 )
                 self._publish_preview(preview)
 

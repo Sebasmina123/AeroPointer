@@ -63,6 +63,24 @@ def test_scissor_ratio_reflects_tip_gap_without_losing_extension() -> None:
     assert open_hand.scissor_ratio > closed_hand.scissor_ratio
 
 
+def test_scissor_pose_accepts_slightly_curled_fingers() -> None:
+    soft = features(SyntheticHand(pose="two", scissor_ratio=0.20, bend=40))
+    # Al juntar las puntas el índice deja de ser «extendido» estricto, pero
+    # ambos dedos siguen levantados y la pose de tijera se reconoce.
+    assert soft.index_extended is False
+    assert soft.index_raised is True
+    assert soft.middle_raised is True
+    assert soft.is_two_fingers is False
+    assert soft.is_scissor_pose is True
+
+    three = features(SyntheticHand(pose="three"))
+    assert three.is_scissor_pose is False
+    fist = features(SyntheticHand(pose="fist"))
+    assert fist.index_raised is False
+    assert fist.middle_raised is False
+    assert fist.is_scissor_pose is False
+
+
 def test_landmarks_are_aspect_corrected() -> None:
     # La misma mano en un fotograma 4:3 no debe cambiar su pinza normalizada.
     wide = features(SyntheticHand(pose="pinch", pinch_ratio=0.2, aspect=16 / 9))

@@ -16,7 +16,10 @@ from aeropointer.core.mathutil import clamp
 from aeropointer.core.types import DragMode, Trigger
 
 APP_NAME = "AeroPointer"
-SCHEMA_VERSION = 1
+# v2: nuevos umbrales de tijera y de toque vertical; al cargar una versión
+# anterior se conservan las preferencias de la interfaz y se estrenan los
+# valores por defecto actuales del reconocimiento de gestos.
+SCHEMA_VERSION = 2
 
 # Límites de la zona activa. Ahora puede colocarse en cualquier parte del
 # encuadre y ser mucho más pequeña para reducir el recorrido de la mano.
@@ -190,6 +193,16 @@ def _dict_section(raw: dict[str, Any], key: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _schema_version(raw: dict[str, Any]) -> int:
+    value = raw.get("schema_version")
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return 0
+    try:
+        return int(value)
+    except ValueError:
+        return 0
+
+
 def _parse_enum(value: Any, enum_type: type[Any], default: Any) -> Any:
     if isinstance(value, str):
         try:
@@ -234,13 +247,24 @@ def _config_from_dict(raw: Any) -> AppConfig:
 
     ges = _dict_section(raw, "gesture")
     defaults = GestureSettings()
-    values: dict[str, Any] = {}
-    for f in fields(GestureSettings):
-        default = getattr(defaults, f.name)
-        if isinstance(default, int) and not isinstance(default, bool):
-            values[f.name] = _clamp_int(ges.get(f.name, default), -10_000, 10_000, default)
-        else:
-            values[f.name] = _clamp_number(ges.get(f.name, default), -10_000.0, 10_000.0, float(default))
+    values: dict[str, Any] = {
+        f.name: getattr(defaults, f.name) for f in fields(GestureSettings)
+    }
+    if _schema_version(raw) >= SCHEMA_VERSION:
+        for f in fields(GestureSettings):
+            default = getattr(defaults, f.name)
+            if isinstance(default, int) and not isinstance(default, bool):
+                values[f.name] = _clamp_int(ges.get(f.name, default), -10_000, 10_000, default)
+            else:
+                values[f.name] = _clamp_number(
+                    ges.get(f.name, default), -10_000.0, 10_000.0, float(default)
+                )
+    elif "scroll_gain" in ges:
+        # El único umbral que se ajusta desde la interfaz se conserva; el resto
+        # se actualiza a los valores por defecto de esta versión.
+        values["scroll_gain"] = _clamp_number(
+            ges["scroll_gain"], -10_000.0, 10_000.0, float(defaults.scroll_gain)
+        )
     config.gesture = GestureSettings(**values).sanitized()
 
     act = _dict_section(raw, "actions")

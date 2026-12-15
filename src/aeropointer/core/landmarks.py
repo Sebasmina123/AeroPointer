@@ -23,6 +23,12 @@ PINKY_MCP, PINKY_PIP, PINKY_DIP, PINKY_TIP = 17, 18, 19, 20
 EXTENSION_STRAIGHTNESS = 0.82
 EXTENSION_REACH = 1.12
 
+# Umbrales más tolerantes para dedos «levantados» aunque estén algo curvados
+# (por ejemplo, al juntar las puntas del índice y el medio en la tijera).
+# Siguen quedando muy por encima de un dedo recogido o doblado del todo.
+RAISED_STRAIGHTNESS = 0.65
+RAISED_REACH = 1.03
+
 _FINGER_CHAINS: dict[str, tuple[int, int, int, int]] = {
     "index": (INDEX_MCP, INDEX_PIP, INDEX_DIP, INDEX_TIP),
     "middle": (MIDDLE_MCP, MIDDLE_PIP, MIDDLE_DIP, MIDDLE_TIP),
@@ -39,6 +45,8 @@ class HandFeatures:
     middle_extended: bool
     ring_extended: bool
     pinky_extended: bool
+    index_raised: bool
+    middle_raised: bool
     pinch_ratio: float
     scissor_ratio: float
     palm_size: float
@@ -65,6 +73,22 @@ class HandFeatures:
         return (
             self.index_extended
             and self.middle_extended
+            and not self.ring_extended
+            and not self.pinky_extended
+        )
+
+    @property
+    def is_scissor_pose(self) -> bool:
+        """Índice y medio levantados, aunque sea con una curva ligera.
+
+        La tijera se hace juntando las puntas de ambos dedos, así que suele
+        implicar una curvatura que el criterio estricto de ``is_two_fingers``
+        puede rechazar. Anular y meñique deben seguir recogidos para no
+        confundirla con el scroll o la palma.
+        """
+        return (
+            self.index_raised
+            and self.middle_raised
             and not self.ring_extended
             and not self.pinky_extended
         )
@@ -127,15 +151,23 @@ class HandGeometry:
         bx, by = self._xy[b]
         return math.hypot(ax - bx, ay - by)
 
-    def finger_extended(self, finger: str) -> bool:
+    def _finger_metrics(self, finger: str) -> tuple[float, float]:
         mcp, pip, dip, tip = _FINGER_CHAINS[finger]
         chain = self.distance(mcp, pip) + self.distance(pip, dip) + self.distance(dip, tip)
         if chain <= 1e-9:
-            return False
+            return 0.0, 0.0
         straightness = self.distance(mcp, tip) / chain
         wrist_pip = self.distance(WRIST, pip)
         reach = self.distance(WRIST, tip) / wrist_pip if wrist_pip > 1e-9 else 0.0
+        return straightness, reach
+
+    def finger_extended(self, finger: str) -> bool:
+        straightness, reach = self._finger_metrics(finger)
         return straightness >= EXTENSION_STRAIGHTNESS and reach >= EXTENSION_REACH
+
+    def finger_raised(self, finger: str) -> bool:
+        straightness, reach = self._finger_metrics(finger)
+        return straightness >= RAISED_STRAIGHTNESS and reach >= RAISED_REACH
 
     def pinch_ratio(self) -> float:
         """Distancia pulgar-índice normalizada por el tamaño de la palma."""
@@ -163,6 +195,8 @@ class HandGeometry:
             middle_extended=self.finger_extended("middle"),
             ring_extended=self.finger_extended("ring"),
             pinky_extended=self.finger_extended("pinky"),
+            index_raised=self.finger_raised("index"),
+            middle_raised=self.finger_raised("middle"),
             pinch_ratio=self.pinch_ratio(),
             scissor_ratio=self.scissor_ratio(),
             palm_size=self.palm_size,

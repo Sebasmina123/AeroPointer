@@ -81,6 +81,7 @@ def test_missing_or_corrupt_file_falls_back_to_defaults(tmp_path: Path) -> None:
 def test_out_of_range_and_wrong_types_are_sanitized(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     raw = {
+        "schema_version": 2,
         "show_hud": False,
         "camera": {"index": -4, "width": 99999, "height": "grande", "fps": 500},
         "pointer": {
@@ -136,6 +137,63 @@ def test_scissor_action_round_trips(tmp_path: Path) -> None:
     assert loaded.actions.left_click is Trigger.SCISSOR
     assert loaded.actions.right_click is Trigger.TWO_FINGER_TAP
     assert loaded.actions.drag is DragMode.NONE
+
+
+def test_old_config_gets_new_gesture_defaults_and_keeps_preferences(tmp_path: Path) -> None:
+    # Configuración guardada por la versión anterior: umbrales viejos de tijera
+    # y toque vertical, con preferencias de la interfaz y scroll personalizados.
+    path = tmp_path / "config.json"
+    raw = {
+        "schema_version": 1,
+        "show_hud": False,
+        "camera": {"index": 0, "width": 1280, "height": 720, "fps": 30},
+        "pointer": {
+            "active_x_min": 0.29,
+            "active_x_max": 0.8,
+            "active_y_min": 0.51,
+            "active_y_max": 0.9,
+            "smoothing": 0,
+            "output_smoothing_ms": 14,
+            "stabilization": 100,
+        },
+        "gesture": {
+            "scroll_gain": 25.0,
+            "right_tap_down_max_ms": 280,
+            "right_tap_total_max_ms": 750,
+            "right_tap_up_min_ms": 50,
+            "scissor_close_ratio": 0.16,
+            "scissor_open_ratio": 0.28,
+            "scissor_debounce_ms": 35,
+            "vertical_tap_distance": 0.055,
+            "vertical_tap_max_distance": 0.24,
+            "vertical_tap_max_ms": 550,
+            "vertical_tap_return_margin": 0.018,
+            "vertical_tap_cooldown_ms": 180,
+        },
+        "actions": {
+            "left_click": "scissor",
+            "right_click": "vertical_tap",
+            "drag": "index_hold",
+        },
+    }
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    loaded = load_config(path)
+    defaults = GestureSettings()
+    assert loaded.gesture == replace(defaults, scroll_gain=25.0)
+    assert loaded.gesture.vertical_tap_distance == 0.04
+    assert loaded.gesture.vertical_tap_max_ms == 900
+    assert loaded.gesture.right_tap_down_max_ms == 400
+    assert loaded.gesture.scissor_open_ratio == 0.24
+    assert loaded.gesture.scissor_close_ratio == 0.20
+    assert loaded.show_hud is False
+    assert loaded.pointer.stabilization == 100
+    assert loaded.actions.left_click is Trigger.SCISSOR
+    assert loaded.actions.right_click is Trigger.VERTICAL_TAP
+    assert loaded.actions.drag is DragMode.INDEX_HOLD
+    # Al guardar de nuevo se escribe la versión actual del esquema.
+    saved = save_config(loaded, path)
+    saved_raw = json.loads(saved.read_text(encoding="utf-8"))
+    assert saved_raw["schema_version"] == 2
 
 
 def test_invalid_actions_fall_back_to_safe_defaults(tmp_path: Path) -> None:

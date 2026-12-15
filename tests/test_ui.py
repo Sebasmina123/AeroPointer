@@ -339,7 +339,7 @@ def test_main_window_actions_combos_update_config_and_guide(
         assert actions.right_click is Trigger.TWO_FINGER_TAP
         assert window.drag_action_combo.isEnabled() is True
         assert window.drag_action_combo.currentData() == DragMode.INDEX_HOLD.value
-        assert "abre y cierra" in window._guide_rows[1].hint_label.text().lower()
+        assert "separa y junta" in window._guide_rows[1].hint_label.text().lower()
         assert "doble cierre" in window._guide_rows[1].hint_label.text().lower()
 
         # Cambiar el clic izquierdo a toque vertical habilita el arrastre con

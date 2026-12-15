@@ -70,10 +70,33 @@ def _apply_scissor(points: list[tuple[float, float]], ratio: float) -> None:
         points[index] = (mx + dx * cos_d - dy * sin_d, my + dx * sin_d + dy * cos_d)
 
 
+def _bend_finger(
+    points: list[tuple[float, float]],
+    chain: tuple[int, int, int, int],
+    first_deg: float,
+    second_deg: float,
+) -> None:
+    """Curva un dedo en PIP y DIP (grados positivos hacia +X, negativos a -X)."""
+    _, pip, dip, tip = chain
+
+    def rotate(point: tuple[float, float], center: tuple[float, float], deg: float) -> tuple[float, float]:
+        rad = math.radians(deg)
+        dx, dy = point[0] - center[0], point[1] - center[1]
+        return (
+            center[0] + dx * math.cos(rad) - dy * math.sin(rad),
+            center[1] + dx * math.sin(rad) + dy * math.cos(rad),
+        )
+
+    points[dip] = rotate(points[dip], points[pip], first_deg)
+    points[tip] = rotate(points[tip], points[pip], first_deg)
+    points[tip] = rotate(points[tip], points[dip], second_deg)
+
+
 def _local_points(
     pose: str,
     pinch_ratio: float | None,
     scissor_ratio: float | None = None,
+    bend: float = 0.0,
 ) -> list[tuple[float, float]]:
     if pose not in {"point", "palm", "fist", "two", "three", "pinch"}:
         raise ValueError(f"Pose desconocida: {pose}")
@@ -111,9 +134,14 @@ def _local_points(
         # Coloca la punta del pulgar a una distancia controlada de la del índice.
         dx, dy = -0.6 * ratio * palm, 0.8 * ratio * palm
         points[4] = (ix + dx, iy + dy)
+    if (scissor_ratio is not None or bend) and pose != "two":
+        raise ValueError("scissor_ratio y bend solo se pueden usar con la pose 'two'")
+    if bend:
+        # Dedos algo curvados al juntar las puntas: dejan de ser «extendidos»
+        # estrictos pero siguen «levantados» para la tijera.
+        _bend_finger(points, (5, 6, 7, 8), bend, bend * 0.6)
+        _bend_finger(points, (9, 10, 11, 12), -bend, -bend * 0.6)
     if scissor_ratio is not None:
-        if pose != "two":
-            raise ValueError("scissor_ratio solo se puede usar con la pose 'two'")
         _apply_scissor(points, scissor_ratio)
     return points
 
@@ -125,13 +153,14 @@ class SyntheticHand:
     pose: str = "point"
     pinch_ratio: float | None = None
     scissor_ratio: float | None = None
+    bend: float = 0.0
     cx: float = 0.5
     cy: float = 0.55
     aspect: float = ASPECT
     scale: float = 1.0
 
     def observation(self) -> HandObservation:
-        local = _local_points(self.pose, self.pinch_ratio, self.scissor_ratio)
+        local = _local_points(self.pose, self.pinch_ratio, self.scissor_ratio, self.bend)
         landmarks = tuple(
             Point(
                 x=self.cx + (lx * self.scale) / self.aspect,
@@ -146,7 +175,7 @@ class SyntheticHand:
         return replace(self, cx=self.cx + dx, cy=self.cy + dy)
 
     def with_pose(self, pose: str) -> SyntheticHand:
-        return replace(self, pose=pose, pinch_ratio=None, scissor_ratio=None)
+        return replace(self, pose=pose, pinch_ratio=None, scissor_ratio=None, bend=0.0)
 
     def with_pinch(self, ratio: float | None) -> SyntheticHand:
         return replace(self, pinch_ratio=ratio)

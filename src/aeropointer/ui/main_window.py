@@ -84,7 +84,7 @@ _TRIGGER_ICONS: dict[Trigger, str] = {
 }
 _TRIGGER_CLICK_HINTS: dict[Trigger, str] = {
     Trigger.PINCH: "Pinza pulgar–índice",
-    Trigger.SCISSOR: "Con ✌️, abre y cierra índice y medio",
+    Trigger.SCISSOR: "Con ✌️, separa y junta índice y medio",
     Trigger.VERTICAL_TAP: "Baja y sube el índice en el sitio",
     Trigger.INDEX_TAP: "Pliega y extiende el índice rápido",
     Trigger.TWO_FINGER_TAP: "Con ✌️, ciérralos y vuelve a abrirlos",

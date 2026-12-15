@@ -664,71 +664,86 @@ def _scissor_bindings() -> ActionBindings:
     )
 
 
-def test_scissor_click_lifecycle_debounce_and_double_click() -> None:
+def test_scissor_decisive_close_clicks_immediately_and_double_clicks() -> None:
     engine = GestureEngine(actions=_scissor_bindings())
-    open_hand = SyntheticHand(pose="two", scissor_ratio=0.32)
-    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.10)
+    open_hand = SyntheticHand(pose="two", scissor_ratio=0.40)
+    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.12)
 
     engine.process(obs(open_hand), 0.00)
     assert engine.process(obs(open_hand), 0.05).commands == ()
-    # Al juntar las puntas empieza el antirrebote.
-    assert engine.process(obs(closed_hand), 0.10).commands == ()
-    assert engine.process(obs(closed_hand), 0.12).commands == ()  # 20 ms < 35 ms
-    result = engine.process(obs(closed_hand), 0.15)  # 50 ms >= 35 ms
+    assert engine.scissor_phase == "open"
+    # Un cierre decidido dispara el clic en el mismo fotograma (cámaras lentas).
+    result = engine.process(obs(closed_hand), 0.10)
     assert result.commands == (Click(Button.LEFT),)
     assert result.gesture is Gesture.LEFT_CLICK
+    assert engine.scissor_phase == "wait_open"
 
     # Mantener la tijera cerrada no repite clics.
     for t in (0.20, 0.30, 0.40):
         assert engine.process(obs(closed_hand), t).commands == ()
 
     # Hay que abrir y volver a cerrar para otro clic (doble clic natural).
-    engine.process(obs(open_hand), 0.50)
-    engine.process(obs(open_hand), 0.55)
-    engine.process(obs(closed_hand), 0.60)
-    result = engine.process(obs(closed_hand), 0.65)
+    engine.process(obs(open_hand), 0.52)
+    assert engine.scissor_phase == "open"
+    result = engine.process(obs(closed_hand), 0.62)
     assert result.commands == (Click(Button.LEFT),)
     assert result.gesture is Gesture.LEFT_CLICK
 
 
-def test_scissor_brief_touch_is_ignored_as_noise() -> None:
+def test_scissor_works_with_moderate_open_and_relative_close() -> None:
+    # Un ✌️ moderado (0.26) ya arma la tijera; el cierre absoluto (0.16) hace clic.
     engine = GestureEngine(actions=_scissor_bindings())
-    open_hand = SyntheticHand(pose="two", scissor_ratio=0.32)
-    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.10)
-    engine.process(obs(open_hand), 0.0)
-    engine.process(obs(closed_hand), 0.10)
+    engine.process(obs(SyntheticHand(pose="two", scissor_ratio=0.26)), 0.0)
+    result = engine.process(obs(SyntheticHand(pose="two", scissor_ratio=0.16)), 0.1)
+    assert result.commands == (Click(Button.LEFT),)
+
+    # Con una apertura muy amplia (0.55) basta con cerrar hasta ~0.26.
+    engine = GestureEngine(actions=_scissor_bindings())
+    engine.process(obs(SyntheticHand(pose="two", scissor_ratio=0.55)), 0.0)
+    result = engine.process(obs(SyntheticHand(pose="two", scissor_ratio=0.25)), 0.1)
+    assert result.commands == (Click(Button.LEFT),)
+
+
+def test_scissor_borderline_crossing_uses_debounce() -> None:
+    engine = GestureEngine(actions=_scissor_bindings())
+    open_hand = SyntheticHand(pose="two", scissor_ratio=0.27)
+    borderline = SyntheticHand(pose="two", scissor_ratio=0.195)
+    engine.process(obs(open_hand), 0.00)
+    # Cruce justo en el umbral: espera el antirrebote (30 ms).
+    assert engine.process(obs(borderline), 0.10).commands == ()
+    assert engine.scissor_phase == "closing"
+    assert engine.process(obs(borderline), 0.11).commands == ()  # 10 ms < 30 ms
     # Se vuelve a abrir antes del antirrebote: no hay clic.
-    assert not any(
-        isinstance(c, Click) for c in engine.process(obs(open_hand), 0.12).commands
-    )
-    # Un cierre estable posterior sí hace clic.
-    engine.process(obs(closed_hand), 0.25)
-    result = engine.process(obs(closed_hand), 0.30)
+    assert engine.process(obs(open_hand), 0.12).commands == ()
+    assert engine.scissor_phase == "open"
+    # Un cierre mantenido posterior sí hace clic.
+    assert engine.process(obs(borderline), 0.20).commands == ()
+    result = engine.process(obs(borderline), 0.24)  # 40 ms >= 30 ms
     assert result.commands == (Click(Button.LEFT),)
 
 
 def test_scissor_requires_an_open_pose_on_entry() -> None:
     engine = GestureEngine(actions=_scissor_bindings())
     open_hand = SyntheticHand(pose="two", scissor_ratio=0.32)
-    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.10)
+    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.12)
     # Entrar en cuadro con la tijera ya cerrada nunca hace clic.
     for i in range(12):
         result = engine.process(obs(closed_hand), i * 0.05)
         assert not any(isinstance(c, Click) for c in result.commands)
+    assert engine.scissor_phase == "idle"
     # Tras abrirla y volver a cerrarla, funciona.
-    engine.process(obs(open_hand), 0.65)
-    engine.process(obs(closed_hand), 0.70)
-    result = engine.process(obs(closed_hand), 0.75)
+    engine.process(obs(open_hand), 0.60)
+    assert engine.scissor_phase == "open"
+    result = engine.process(obs(closed_hand), 0.70)
     assert result.commands == (Click(Button.LEFT),)
 
 
 def test_scissor_ignored_when_not_bound() -> None:
     engine = GestureEngine()
     open_hand = SyntheticHand(pose="two", scissor_ratio=0.32)
-    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.10)
+    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.12)
     engine.process(obs(open_hand), 0.0)
-    engine.process(obs(closed_hand), 0.05)
-    for t in (0.10, 0.15, 0.20):
+    for t in (0.05, 0.10, 0.15, 0.20):
         result = engine.process(obs(closed_hand), t)
         assert not any(isinstance(c, Click) for c in result.commands)
 
@@ -740,38 +755,61 @@ def test_scissor_can_be_bound_to_right_click() -> None:
         drag=DragMode.PINCH,
     )
     engine = GestureEngine(actions=actions)
-    open_hand = SyntheticHand(pose="two", scissor_ratio=0.32)
-    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.10)
-    engine.process(obs(open_hand), 0.0)
-    engine.process(obs(closed_hand), 0.05)
-    result = engine.process(obs(closed_hand), 0.10)
+    engine.process(obs(SyntheticHand(pose="two", scissor_ratio=0.32)), 0.0)
+    result = engine.process(obs(SyntheticHand(pose="two", scissor_ratio=0.12)), 0.10)
     assert result.commands == (Click(Button.RIGHT),)
     assert result.gesture is Gesture.RIGHT_CLICK
+
+
+def test_scissor_works_with_slightly_curled_fingers() -> None:
+    # Al juntar las puntas los dedos se curvan: dejan de ser «extendidos»
+    # estrictos, pero la tijera debe seguir reconociéndolos como levantados.
+    open_hand = SyntheticHand(pose="two", scissor_ratio=0.45, bend=40)
+    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.20, bend=40)
+    engine = GestureEngine(actions=_scissor_bindings())
+    assert engine.process(obs(open_hand), 0.0).commands == ()
+    assert engine.scissor_phase == "open"
+    result = engine.process(obs(closed_hand), 0.1)
+    assert result.commands == (Click(Button.LEFT),)
 
 
 def test_scissor_click_suppresses_accidental_two_finger_tap() -> None:
     engine = GestureEngine(actions=_scissor_bindings())
     open_hand = SyntheticHand(pose="two", scissor_ratio=0.32)
-    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.10)
+    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.12)
     fist = SyntheticHand(pose="fist")
 
     engine.process(obs(open_hand), 0.00)
-    engine.process(obs(closed_hand), 0.10)
-    result = engine.process(obs(closed_hand), 0.15)
+    result = engine.process(obs(closed_hand), 0.10)
     assert result.commands == (Click(Button.LEFT),)
 
     # Relajar los dedos a puño y volver a ✌️ justo después no debe hacer clic derecho.
-    engine.process(obs(fist), 0.18)
+    engine.process(obs(fist), 0.13)
     assert not any(
-        isinstance(c, Click) for c in engine.process(obs(open_hand), 0.22).commands
+        isinstance(c, Click) for c in engine.process(obs(open_hand), 0.17).commands
     )
 
     # Pasado el enfriamiento, un toque de dos dedos deliberado sí funciona.
-    engine.process(obs(open_hand), 0.40)
-    engine.process(obs(open_hand), 0.46)
-    engine.process(obs(fist), 0.52)
-    result = engine.process(obs(open_hand), 0.58)
+    engine.process(obs(open_hand), 0.36)
+    engine.process(obs(open_hand), 0.42)
+    engine.process(obs(fist), 0.48)
+    result = engine.process(obs(open_hand), 0.54)
     assert result.commands == (Click(Button.RIGHT),)
+
+
+def test_scissor_cancels_on_pause_and_action_change() -> None:
+    engine = GestureEngine(actions=_scissor_bindings())
+    open_hand = SyntheticHand(pose="two", scissor_ratio=0.40)
+    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.12)
+    engine.process(obs(open_hand), 0.0)
+    engine.force_pause(0.05)
+    assert engine.scissor_phase == "idle"
+    engine.force_resume(0.10)
+    engine.process(obs(open_hand), 0.15)
+    assert engine.scissor_phase == "open"
+    engine.set_actions(ActionBindings())
+    assert engine.scissor_phase == "idle"
+    assert engine.process(obs(closed_hand), 0.25).commands == ()
 
 
 # ---------------------------------------------------------- toque de índice
