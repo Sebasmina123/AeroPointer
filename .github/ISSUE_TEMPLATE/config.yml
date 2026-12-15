@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentación y guía de uso
+    url: https://github.com/Sebasmina123/AeroPointer/blob/main/README.md
+    about: Consulta la instalación, los gestos y la solución de problemas.
+  - name: Guía para contribuir
+    url: https://github.com/Sebasmina123/AeroPointer/blob/main/CONTRIBUTING.md
+    about: Entorno de desarrollo, estilo y flujo de trabajo.

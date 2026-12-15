@@ -1,0 +1,63 @@
+name: Informar de un error
+description: Algo no funciona como debería en AeroPointer.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por tomarte el tiempo de reportarlo. **No adjuntes fotos ni vídeos de tu cámara**: describir el problema es suficiente.
+  - type: textarea
+    id: descripcion
+    attributes:
+      label: Descripción del problema
+      description: ¿Qué ocurrió y qué esperabas que ocurriera?
+    validations:
+      required: true
+  - type: textarea
+    id: pasos
+    attributes:
+      label: Pasos para reproducirlo
+      placeholder: |
+        1. Abro AeroPointer con `uv run aeropointer`
+        2. Activo el control real...
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: modo
+    attributes:
+      label: ¿En qué modo ocurrió?
+      options:
+        - Simulación
+        - Control real
+        - Durante la calibración
+        - Al iniciar o cerrar la app
+        - No lo sé
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versión de AeroPointer
+      description: Salida de `uv run aeropointer --version`
+      placeholder: AeroPointer 0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Salida de `aeropointer doctor`
+      description: Pega aquí el resultado (no incluye imágenes).
+      render: text
+  - type: input
+    id: entorno
+    attributes:
+      label: Sistema y cámara
+      placeholder: Windows 11 · cámara integrada 1280×720
+  - type: textarea
+    id: logs
+    attributes:
+      label: Fragmento del registro (opcional)
+      description: Las últimas líneas de `%LOCALAPPDATA%\AeroPointer\logs\aeropointer.log`.
+      render: text

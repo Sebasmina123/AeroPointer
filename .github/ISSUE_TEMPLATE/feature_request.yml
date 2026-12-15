@@ -1,0 +1,31 @@
+name: Proponer una mejora
+description: Sugerir una idea, un gesto nuevo o una mejora de uso.
+title: "[Idea]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: ¿Qué problema o necesidad hay?
+      description: Describe la situación que quieres resolver.
+    validations:
+      required: true
+  - type: textarea
+    id: propuesta
+    attributes:
+      label: Tu propuesta
+      description: ¿Cómo te gustaría que funcionara?
+    validations:
+      required: true
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas consideradas (opcional)
+  - type: checkboxes
+    id: seguridad
+    attributes:
+      label: Seguridad
+      options:
+        - label: Mi propuesta respeta el arranque en modo simulación y la liberación de botones.
+          required: true
+        - label: Mi propuesta no requiere guardar ni enviar imágenes de la cámara.
