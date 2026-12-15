@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 from aeropointer import __version__
 from aeropointer.config import AppConfig
 from aeropointer.core.gesture_engine import ActionBindings, rebind_actions
-from aeropointer.core.types import DragMode, Trigger
+from aeropointer.core.types import DragMode, HandMode, HandSide, Trigger
 from aeropointer.runtime.controller import RuntimeController, RuntimeSnapshot
 from aeropointer.ui.calibration import CalibrationDialog
 from aeropointer.ui.hud import HUD
@@ -41,6 +41,7 @@ from aeropointer.ui.presentation import (
     mode_pill,
     output_label,
     region_text,
+    side_label,
 )
 from aeropointer.ui.theme import make_app_icon, make_app_pixmap
 from aeropointer.ui.widgets import (
@@ -367,6 +368,45 @@ class MainWindow(QMainWindow):
         ctl.addLayout(hud_row)
         layout.addWidget(control_card)
 
+        # --------------------------------------------------------------- Manos
+        hands_card, hnd = card()
+        hands_title = QLabel("Manos")
+        hands_title.setProperty("role", "cardTitle")
+        hnd.addWidget(hands_title)
+
+        two_row = QHBoxLayout()
+        two_row.setSpacing(10)
+        two_text = QVBoxLayout()
+        two_text.setSpacing(1)
+        two_label = QLabel("Modo dos manos")
+        two_label.setProperty("role", "controlLabel")
+        two_hint = QLabel("Una mano mueve el puntero y la otra hace las acciones")
+        two_hint.setProperty("role", "controlHint")
+        two_hint.setWordWrap(True)
+        two_text.addWidget(two_label)
+        two_text.addWidget(two_hint)
+        two_row.addLayout(two_text, 1)
+        self.two_hands_toggle = ToggleSwitch(False)
+        self.two_hands_toggle.setToolTip(
+            "Separar el movimiento del puntero y los clics en dos manos distintas"
+        )
+        two_row.addWidget(self.two_hands_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
+        hnd.addLayout(two_row)
+
+        self.pointer_hand_combo = QComboBox()
+        self.pointer_hand_combo.setToolTip(
+            "Mano que mueve el puntero; la otra hace clic, arrastre y scroll"
+        )
+        self.pointer_hand_combo.addItem("Derecha", HandSide.RIGHT.value)
+        self.pointer_hand_combo.addItem("Izquierda", HandSide.LEFT.value)
+        hnd.addLayout(self._combo_row("Mano del puntero", self.pointer_hand_combo))
+
+        self.hands_hint = QLabel("")
+        self.hands_hint.setProperty("role", "small")
+        self.hands_hint.setWordWrap(True)
+        hnd.addWidget(self.hands_hint)
+        layout.addWidget(hands_card)
+
         # ------------------------------------------------------------ Acciones
         actions_card, act = card()
         actions_title = QLabel("Acciones")
@@ -563,6 +603,9 @@ class MainWindow(QMainWindow):
         self.hud_toggle.set_checked_silently(cfg.show_hud)
         self.hud_toggle.toggled.connect(self._on_hud_toggled)
         self.real_toggle.toggled.connect(self._on_real_toggled)
+        self.two_hands_toggle.toggled.connect(self._on_two_hands_toggled)
+        self.pointer_hand_combo.currentIndexChanged.connect(self._on_pointer_hand_changed)
+        self._sync_hands_controls()
         self.region_label.setText(region_text(cfg.pointer.active_region))
         self._sync_action_controls()
         self._rebuild_guide()
@@ -894,6 +937,52 @@ class MainWindow(QMainWindow):
         self.scroll_value.setText(str(round(self._config.gesture.scroll_gain)))
         self.region_label.setText(region_text(self._config.pointer.active_region))
 
+    # ------------------------------------------------------------------ manos
+    def _sync_hands_controls(self) -> None:
+        cfg = self._config
+        self.two_hands_toggle.set_checked_silently(cfg.two_hands)
+        self.pointer_hand_combo.blockSignals(True)
+        try:
+            index = self.pointer_hand_combo.findData(cfg.pointer_hand.value)
+            if index >= 0:
+                self.pointer_hand_combo.setCurrentIndex(index)
+        finally:
+            self.pointer_hand_combo.blockSignals(False)
+        self.pointer_hand_combo.setEnabled(cfg.two_hands)
+        pointer = side_label(cfg.pointer_hand)
+        action = side_label(cfg.action_hand)
+        if cfg.two_hands:
+            self.hands_hint.setText(
+                f"La mano {pointer} mueve el puntero · la {action} hace clic, "
+                "arrastre y scroll."
+            )
+        else:
+            self.hands_hint.setText(
+                "Una sola mano mueve y hace clic. Actívalo para separar las tareas."
+            )
+
+    def _on_two_hands_toggled(self, checked: bool) -> None:
+        mode = HandMode.TWO_HANDS if checked else HandMode.SINGLE
+        self._controller.set_hand_mode(mode)
+        self._config = self._controller.config
+        self._sync_hands_controls()
+        self._rebuild_guide()
+
+    def _on_pointer_hand_changed(self, index: int) -> None:
+        if index < 0:
+            return
+        data = self.pointer_hand_combo.itemData(index)
+        if not data:
+            return
+        try:
+            side = HandSide(str(data))
+        except ValueError:
+            return
+        self._controller.set_pointer_hand(side)
+        self._config = self._controller.config
+        self._sync_hands_controls()
+        self._rebuild_guide()
+
     # ---------------------------------------------------------- acciones / guía
     def _sync_action_controls(self) -> None:
         actions = self._config.actions
@@ -955,19 +1044,36 @@ class MainWindow(QMainWindow):
         left = actions.left_click
         right = actions.right_click
         left_hint = _TRIGGER_CLICK_HINTS[left] + _TRIGGER_DOUBLE_HINTS[left]
+        two_hands = self._config.two_hands
+        pointer = side_label(self._config.pointer_hand)
+        action = side_label(self._config.action_hand)
+        move_hint = "Solo el índice extendido"
+        drag_pinch = "Mantén la pinza y mueve la mano"
+        drag_fold = "Pliega el índice, mueve y extiéndelo"
+        right_hint = _TRIGGER_CLICK_HINTS[right]
+        scroll_hint = "Tres dedos · mueve arriba o abajo"
+        pause_hint = "Puño 0,6 s para pausar · palma 0,6 s para volver"
+        if two_hands:
+            move_hint = f"Solo el índice extendido con la mano {pointer}"
+            left_hint = f"Con la mano {action}: {left_hint}"
+            drag_pinch = f"Con la mano {action}: {drag_pinch[0].lower()}{drag_pinch[1:]}"
+            drag_fold = f"Con la mano {action}: {drag_fold[0].lower()}{drag_fold[1:]}"
+            right_hint = f"Con la mano {action}: {right_hint[0].lower()}{right_hint[1:]}"
+            scroll_hint = f"Con la mano {action}: {scroll_hint[0].lower()}{scroll_hint[1:]}"
+            pause_hint = f"Con la mano {action}: {pause_hint[0].lower()}{pause_hint[1:]}"
         entries: list[tuple[str, str, str]] = [
-            ("☝️", "Mover puntero", "Solo el índice extendido"),
+            ("☝️", "Mover puntero", move_hint),
             (_TRIGGER_ICONS[left], "Clic izquierdo", left_hint),
         ]
         if actions.drag is DragMode.PINCH:
-            entries.append(("🤏", "Arrastrar", "Mantén la pinza y mueve la mano"))
+            entries.append(("🤏", "Arrastrar", drag_pinch))
         elif actions.drag is DragMode.INDEX_HOLD:
-            entries.append(("☝️", "Arrastrar", "Pliega el índice, mueve y extiéndelo"))
+            entries.append(("☝️", "Arrastrar", drag_fold))
         entries.extend(
             [
-                (_TRIGGER_ICONS[right], "Clic derecho", _TRIGGER_CLICK_HINTS[right]),
-                ("🖐️", "Scroll", "Tres dedos · mueve arriba o abajo"),
-                ("✊", "Pausa / reanudar", "Puño 0,6 s para pausar · palma 0,6 s para volver"),
+                (_TRIGGER_ICONS[right], "Clic derecho", right_hint),
+                ("🖐️", "Scroll", scroll_hint),
+                ("✊", "Pausa / reanudar", pause_hint),
             ]
         )
         return entries

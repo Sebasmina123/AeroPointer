@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from aeropointer.core.types import DragMode, Gesture, HoldAction, Trigger
+from aeropointer.core.types import DragMode, Gesture, HandSide, HoldAction, Trigger
 from aeropointer.runtime.controller import RuntimeSnapshot
 
 HOTKEY_LABEL = "Ctrl + Alt + Espacio"
@@ -22,6 +22,21 @@ TRIGGER_HINTS: dict[Trigger, str] = {
 def trigger_hint(trigger: Trigger) -> str:
     """Descripción breve del gesto asociado a un disparador."""
     return TRIGGER_HINTS.get(trigger, str(trigger))
+
+
+def side_label(side: HandSide) -> str:
+    """Nombre en español de la mano física."""
+    return "derecha" if side is HandSide.RIGHT else "izquierda"
+
+
+def _action_hint(snapshot: RuntimeSnapshot, text: str) -> str:
+    """Antepone la mano de acciones cuando el modo dos manos está activo."""
+    if not snapshot.two_hands:
+        return text
+    side = side_label(snapshot.action_hand)
+    if not text:
+        return text
+    return f"Con la mano {side}: {text[0].lower()}{text[1:]}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,29 +80,61 @@ def gesture_display(snapshot: RuntimeSnapshot) -> DisplayInfo:
     if not snapshot.running:
         return DisplayInfo("Cámara detenida", "Pulsa «Reiniciar cámara» para volver a empezar.")
 
+    two_hands = snapshot.two_hands
+    pointer_side = side_label(snapshot.pointer_hand)
+    action_side = side_label(snapshot.action_hand)
+
     hold_text: str | None = None
     hold_tone = "normal"
     if snapshot.hold_action is HoldAction.PAUSE:
-        hold_text = "Mantén el puño para pausar"
+        hold_text = (
+            f"Mantén el puño con la mano {action_side} para pausar"
+            if two_hands
+            else "Mantén el puño para pausar"
+        )
         hold_tone = "warning"
     elif snapshot.hold_action is HoldAction.RESUME:
-        hold_text = "Mantén la palma para reanudar"
+        hold_text = (
+            f"Mantén la palma con la mano {action_side} para reanudar"
+            if two_hands
+            else "Mantén la palma para reanudar"
+        )
         hold_tone = "resume"
 
     if not snapshot.hand_present:
         if snapshot.paused:
+            hint = (
+                f"Muestra la palma abierta con la mano {action_side} y mantenla 0,6 s para reanudar."
+                if two_hands
+                else "Muestra la palma abierta y mantenla 0,6 s para reanudar."
+            )
             return DisplayInfo(
                 "En pausa",
-                "Muestra la palma abierta y mantenla 0,6 s para reanudar.",
-                "Mantén la palma para reanudar" if snapshot.paused else None,
+                hint,
+                hold_text if hold_text is not None else (
+                    f"Mantén la palma con la mano {action_side} para reanudar"
+                    if two_hands
+                    else "Mantén la palma para reanudar"
+                ),
                 0.0,
                 "resume",
+            )
+        if two_hands:
+            return DisplayInfo(
+                "Esperando tus manos",
+                f"Coloca la mano {pointer_side} para mover el puntero y la {action_side} "
+                "para hacer clic, arrastrar y hacer scroll.",
             )
         return DisplayInfo("Esperando tu mano", "Coloca la mano frente a la cámara y levanta solo el índice.")
 
     gesture = snapshot.gesture
     actions = snapshot.actions
     if gesture is Gesture.MOVE:
+        if two_hands:
+            hint = f"☝ Mantén solo el índice extendido con la mano {pointer_side}."
+            if not snapshot.action_present:
+                hint += f" Acerca la mano {action_side} para hacer clic."
+            return DisplayInfo("Mover puntero", hint)
         return DisplayInfo("Mover puntero", "☝ Mantén solo el índice extendido.")
     if gesture is Gesture.LEFT_CLICK:
         if actions.drag is DragMode.PINCH:
@@ -96,25 +143,38 @@ def gesture_display(snapshot: RuntimeSnapshot) -> DisplayInfo:
             hint = "Pliega el índice y mueve para arrastrar."
         else:
             hint = f"Clic izquierdo: {trigger_hint(actions.left_click).lower()}."
-        return DisplayInfo("Clic izquierdo", hint)
+        return DisplayInfo("Clic izquierdo", _action_hint(snapshot, hint))
     if gesture is Gesture.DRAG:
         if actions.drag is DragMode.INDEX_HOLD:
             hint = "Extiende el índice para soltar el botón."
         else:
             hint = "Suelta la pinza para soltar el botón."
-        return DisplayInfo("Arrastrando", hint)
+        return DisplayInfo("Arrastrando", _action_hint(snapshot, hint))
     if gesture is Gesture.RIGHT_CLICK:
-        return DisplayInfo("Clic derecho", trigger_hint(actions.right_click) + ".")
+        return DisplayInfo(
+            "Clic derecho",
+            _action_hint(snapshot, trigger_hint(actions.right_click) + "."),
+        )
     if gesture is Gesture.SCROLL:
-        if snapshot.scroll_direction > 0:
-            return DisplayInfo("Scroll ↑", "Mueve la mano con tres dedos para desplazarte.")
-        if snapshot.scroll_direction < 0:
-            return DisplayInfo("Scroll ↓", "Mueve la mano con tres dedos para desplazarte.")
-        return DisplayInfo("Scroll", "Mueve la mano arriba o abajo con tres dedos.")
+        if snapshot.scroll_direction != 0:
+            hint = "Mueve la mano con tres dedos para desplazarte."
+        else:
+            hint = "Mueve la mano arriba o abajo con tres dedos."
+        title = (
+            "Scroll ↑"
+            if snapshot.scroll_direction > 0
+            else ("Scroll ↓" if snapshot.scroll_direction < 0 else "Scroll")
+        )
+        return DisplayInfo(title, _action_hint(snapshot, hint))
     if gesture is Gesture.PAUSED:
+        hint = (
+            f"Abre la palma con la mano {action_side} y mantenla 0,6 s para reanudar."
+            if two_hands
+            else "Abre la palma y mantenla 0,6 s para reanudar."
+        )
         return DisplayInfo(
             "En pausa",
-            "Abre la palma y mantenla 0,6 s para reanudar.",
+            hint,
             hold_text,
             snapshot.hold_progress,
             "resume",
@@ -124,11 +184,28 @@ def gesture_display(snapshot: RuntimeSnapshot) -> DisplayInfo:
     if snapshot.hold_action is HoldAction.PAUSE:
         return DisplayInfo(
             "En espera",
-            "Sigue cerrando el puño para pausar.",
+            _action_hint(snapshot, "Sigue cerrando el puño para pausar."),
             hold_text,
             snapshot.hold_progress,
             hold_tone,
         )
+    if two_hands:
+        if not snapshot.action_present and snapshot.pointer_present:
+            neutral_hint = (
+                f"Mueve con la mano {pointer_side} ☝ · acerca la mano {action_side} "
+                "para hacer clic."
+            )
+        elif not snapshot.pointer_present and snapshot.action_present:
+            neutral_hint = (
+                f"Coloca la mano {pointer_side} para mover el puntero · "
+                f"la mano {action_side} hará clic."
+            )
+        else:
+            neutral_hint = (
+                f"Con la mano {pointer_side}: ☝ mueve el puntero · con la {action_side}: "
+                f"{trigger_hint(actions.left_click).lower()}."
+            )
+        return DisplayInfo("En espera", neutral_hint)
     neutral_hint = {
         Trigger.PINCH: "Levanta solo el índice para mover · pinza para clic izquierdo.",
         Trigger.SCISSOR: "Levanta solo el índice para mover · ✌️ separa y junta para clic izquierdo.",

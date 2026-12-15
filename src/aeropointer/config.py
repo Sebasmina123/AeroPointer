@@ -13,13 +13,16 @@ from platformdirs import user_config_dir, user_data_dir
 
 from aeropointer.core.gesture_engine import ActionBindings, GestureSettings
 from aeropointer.core.mathutil import clamp
-from aeropointer.core.types import DragMode, Trigger
+from aeropointer.core.types import DragMode, HandMode, HandSide, Trigger
 
 APP_NAME = "AeroPointer"
 # v2: nuevos umbrales de tijera y de toque vertical; al cargar una versión
 # anterior se conservan las preferencias de la interfaz y se estrenan los
 # valores por defecto actuales del reconocimiento de gestos.
-SCHEMA_VERSION = 2
+# v3: modo de una o dos manos y elección de la mano que mueve el puntero.
+# Las configuraciones anteriores arrancan en modo de una mano (el
+# comportamiento de siempre) y con la mano derecha como puntero.
+SCHEMA_VERSION = 3
 
 # Límites de la zona activa. Ahora puede colocarse en cualquier parte del
 # encuadre y ser mucho más pequeña para reducir el recorrido de la mano.
@@ -108,16 +111,31 @@ class AppConfig:
     schema_version: int = SCHEMA_VERSION
     start_in_simulation: bool = True
     show_hud: bool = True
+    hand_mode: HandMode = HandMode.SINGLE
+    pointer_hand: HandSide = HandSide.RIGHT
     camera: CameraSettings = field(default_factory=CameraSettings)
     pointer: PointerSettings = field(default_factory=PointerSettings)
     gesture: GestureSettings = field(default_factory=GestureSettings)
     actions: ActionBindings = field(default_factory=ActionBindings)
 
+    @property
+    def action_hand(self) -> HandSide:
+        """Mano que hace clics, arrastre y scroll en el modo dos manos."""
+        return self.pointer_hand.opposite
+
+    @property
+    def two_hands(self) -> bool:
+        return self.hand_mode is HandMode.TWO_HANDS
+
     def sanitized(self) -> AppConfig:
+        hand_mode = self.hand_mode if isinstance(self.hand_mode, HandMode) else HandMode.SINGLE
+        pointer_hand = self.pointer_hand if isinstance(self.pointer_hand, HandSide) else HandSide.RIGHT
         return AppConfig(
             schema_version=SCHEMA_VERSION,
             start_in_simulation=True,  # Por seguridad siempre se inicia en simulación.
             show_hud=bool(self.show_hud),
+            hand_mode=hand_mode,
+            pointer_hand=pointer_hand,
             camera=self.camera.sanitized(),
             pointer=self.pointer.sanitized(),
             gesture=self.gesture.sanitized(),
@@ -144,6 +162,8 @@ def _config_to_dict(config: AppConfig) -> dict[str, Any]:
         "schema_version": SCHEMA_VERSION,
         "start_in_simulation": True,
         "show_hud": config.show_hud,
+        "hand_mode": config.hand_mode.value,
+        "pointer_hand": config.pointer_hand.value,
         "camera": {
             "index": config.camera.index,
             "width": config.camera.width,
@@ -219,6 +239,8 @@ def _config_from_dict(raw: Any) -> AppConfig:
 
     config.show_hud = bool(raw.get("show_hud", True))
     config.start_in_simulation = True
+    config.hand_mode = _parse_enum(raw.get("hand_mode"), HandMode, HandMode.SINGLE)
+    config.pointer_hand = _parse_enum(raw.get("pointer_hand"), HandSide, HandSide.RIGHT)
 
     cam = _dict_section(raw, "camera")
     dc = CameraSettings()

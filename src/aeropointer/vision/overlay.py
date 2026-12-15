@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import cv2
@@ -35,6 +36,7 @@ HAND_CONNECTIONS: tuple[tuple[int, int], ...] = (
 
 # Colores en BGR
 _ACCENT = (186, 208, 53)  # cian/turquesa de la marca
+_ACTIONS = (90, 190, 245)  # ámbar anaranjado para la mano de acciones
 _BONE = (240, 244, 248)
 _CLICK = (130, 235, 120)  # verde de confirmación
 _DARK = (18, 26, 36)
@@ -51,6 +53,15 @@ class ScissorGuide:
     phase: str = "idle"
     two_fingers: bool = False
     middle_raised: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewHand:
+    """Mano que se dibuja en la vista previa junto a su papel en la sesión."""
+
+    observation: HandObservation
+    role: str = "both"  # both | pointer | actions
+    label: str = ""
 
 
 def _badge(
@@ -115,6 +126,70 @@ def _dashed_rect(
     dashed_line(x0, y1, x0, y0)
 
 
+def _draw_hand(
+    preview: np.ndarray,
+    observation: HandObservation,
+    width: int,
+    height: int,
+    accent: tuple[int, int, int],
+    scissor: ScissorGuide | None = None,
+    label: str = "",
+) -> None:
+    """Dibuja el esqueleto de una mano, la guía de tijera y su etiqueta."""
+    points = [
+        (round(p.x * (width - 1)), round(p.y * (height - 1)))
+        for p in observation.landmarks
+    ]
+    for a, b in HAND_CONNECTIONS:
+        cv2.line(preview, points[a], points[b], _DARK, 4, cv2.LINE_AA)
+        cv2.line(preview, points[a], points[b], accent, 2, cv2.LINE_AA)
+    for i, (px, py) in enumerate(points):
+        radius = 5 if i in (4, 8) else 3
+        color = _WHITE if i in (4, 8) else _BONE
+        cv2.circle(preview, (px, py), radius + 1, _DARK, -1, cv2.LINE_AA)
+        cv2.circle(preview, (px, py), radius, color, -1, cv2.LINE_AA)
+    # Resaltar la punta del índice, que es el puntero.
+    idx_x, idx_y = points[8]
+    cv2.circle(preview, (idx_x, idx_y), 8, accent, 2, cv2.LINE_AA)
+
+    if label:
+        wrist_x, wrist_y = points[0]
+        _badge(preview, label, wrist_x, wrist_y - 16, accent)
+
+    if scissor is not None:
+        mid_x, mid_y = points[12]
+        # La «bolita» del dedo medio confirma que se está detectando el
+        # segundo dedo, igual que la del índice.
+        if scissor.middle_raised:
+            cv2.circle(preview, (mid_x, mid_y), 8, accent, 2, cv2.LINE_AA)
+
+        show_link = scissor.two_fingers or scissor.phase != "idle"
+        if show_link and scissor.middle_raised:
+            phase = scissor.phase
+            just_clicked = phase in ("wait_open", "clicked")
+            if just_clicked:
+                color, label_text, thickness = _CLICK, "Clic", 3
+            elif phase == "closing":
+                color, label_text, thickness = _WARN, "Cierra", 3
+            elif phase == "open":
+                color, label_text, thickness = _ACCENT, "Tijera lista", 2
+            elif scissor.two_fingers:
+                color, label_text, thickness = _BONE, "Separa y junta", 2
+            else:
+                color, label_text, thickness = _BONE, "", 2
+            cv2.line(preview, (idx_x, idx_y), (mid_x, mid_y), color, thickness, cv2.LINE_AA)
+            if just_clicked:
+                cv2.circle(preview, (idx_x, idx_y), 9, color, 3, cv2.LINE_AA)
+                cv2.circle(preview, (mid_x, mid_y), 9, color, 3, cv2.LINE_AA)
+            if label_text:
+                label_y = min(idx_y, mid_y) - 18
+                if label_y < 26:
+                    # Si las puntas están cerca del borde superior, la
+                    # etiqueta se coloca debajo para no taparlas.
+                    label_y = max(idx_y, mid_y) + 30
+                _badge(preview, label_text, (idx_x + mid_x) // 2, label_y, color)
+
+
 def render_preview(
     frame_bgr: np.ndarray,
     observation: HandObservation | None = None,
@@ -123,6 +198,7 @@ def render_preview(
     width: int = 640,
     height: int = 360,
     scissor: ScissorGuide | None = None,
+    hands: Sequence[PreviewHand] | None = None,
 ) -> np.ndarray:
     """Redimensiona el fotograma y dibuja zona activa, esqueleto y puntero virtual.
 
@@ -130,6 +206,9 @@ def render_preview(
     El resultado es una imagen BGR de ``width`` x ``height``. Si se pasa
     ``scissor``, se marca la punta del dedo medio y se muestra el estado de la
     tijera (lista, cerrando o clic) junto a las puntas de índice y medio.
+    Con ``hands`` se dibujan varias manos con su papel («Puntero» en turquesa,
+    «Acciones» en ámbar); la guía de tijera se aplica a la mano que coincide
+    con ``observation``.
     """
     preview = cv2.resize(frame_bgr, (width, height), interpolation=cv2.INTER_AREA)
 
@@ -149,55 +228,28 @@ def render_preview(
             cv2.LINE_AA,
         )
 
-    if observation is not None:
-        points = [
-            (round(p.x * (width - 1)), round(p.y * (height - 1)))
-            for p in observation.landmarks
-        ]
-        for a, b in HAND_CONNECTIONS:
-            cv2.line(preview, points[a], points[b], _DARK, 4, cv2.LINE_AA)
-            cv2.line(preview, points[a], points[b], _ACCENT, 2, cv2.LINE_AA)
-        for i, (px, py) in enumerate(points):
-            radius = 5 if i in (4, 8) else 3
-            color = _WHITE if i in (4, 8) else _BONE
-            cv2.circle(preview, (px, py), radius + 1, _DARK, -1, cv2.LINE_AA)
-            cv2.circle(preview, (px, py), radius, color, -1, cv2.LINE_AA)
-        # Resaltar la punta del índice, que es el puntero.
-        idx_x, idx_y = points[8]
-        cv2.circle(preview, (idx_x, idx_y), 8, _ACCENT, 2, cv2.LINE_AA)
-
-        if scissor is not None:
-            mid_x, mid_y = points[12]
-            # La «bolita» del dedo medio confirma que se está detectando el
-            # segundo dedo, igual que la del índice.
-            if scissor.middle_raised:
-                cv2.circle(preview, (mid_x, mid_y), 8, _ACCENT, 2, cv2.LINE_AA)
-
-            show_link = scissor.two_fingers or scissor.phase != "idle"
-            if show_link and scissor.middle_raised:
-                phase = scissor.phase
-                just_clicked = phase in ("wait_open", "clicked")
-                if just_clicked:
-                    color, label, thickness = _CLICK, "Clic", 3
-                elif phase == "closing":
-                    color, label, thickness = _WARN, "Cierra", 3
-                elif phase == "open":
-                    color, label, thickness = _ACCENT, "Tijera lista", 2
-                elif scissor.two_fingers:
-                    color, label, thickness = _BONE, "Separa y junta", 2
-                else:
-                    color, label, thickness = _BONE, "", 2
-                cv2.line(preview, (idx_x, idx_y), (mid_x, mid_y), color, thickness, cv2.LINE_AA)
-                if just_clicked:
-                    cv2.circle(preview, (idx_x, idx_y), 9, color, 3, cv2.LINE_AA)
-                    cv2.circle(preview, (mid_x, mid_y), 9, color, 3, cv2.LINE_AA)
-                if label:
-                    label_y = min(idx_y, mid_y) - 18
-                    if label_y < 26:
-                        # Si las puntas están cerca del borde superior, la
-                        # etiqueta se coloca debajo para no taparlas.
-                        label_y = max(idx_y, mid_y) + 30
-                    _badge(preview, label, (idx_x + mid_x) // 2, label_y, color)
+    if hands is not None:
+        primary_drawn = False
+        for hand in hands:
+            is_primary = observation is not None and (
+                hand.observation is observation or hand.observation == observation
+            )
+            accent = _ACTIONS if hand.role == "actions" else _ACCENT
+            _draw_hand(
+                preview,
+                hand.observation,
+                width,
+                height,
+                accent,
+                scissor if is_primary else None,
+                hand.label,
+            )
+            if is_primary:
+                primary_drawn = True
+        if observation is not None and not primary_drawn:
+            _draw_hand(preview, observation, width, height, _ACCENT, scissor)
+    elif observation is not None:
+        _draw_hand(preview, observation, width, height, _ACCENT, scissor)
 
     if pointer_norm is not None:
         px = round(pointer_norm[0] * (width - 1))

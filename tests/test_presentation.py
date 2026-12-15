@@ -1,9 +1,9 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import numpy as np
 
 from aeropointer.core.gesture_engine import ActionBindings
-from aeropointer.core.types import DragMode, Gesture, HoldAction, Trigger
+from aeropointer.core.types import DragMode, Gesture, HandMode, HandSide, HoldAction, Trigger
 from aeropointer.runtime.controller import RuntimeSnapshot
 from aeropointer.ui.presentation import (
     gesture_display,
@@ -229,3 +229,107 @@ def test_render_preview_handles_empty_observation_gracefully() -> None:
     frame = np.zeros((120, 160, 3), dtype=np.uint8)
     out = render_preview(frame, None, active_region=None, pointer_norm=None, width=80, height=45)
     assert out.shape == (45, 80, 3)
+
+
+# ------------------------------------------------------------------ dos manos
+def test_render_preview_draws_two_hands_with_role_colors_and_primary_guide() -> None:
+    from aeropointer.vision.overlay import PreviewHand
+
+    frame = np.full((360, 640, 3), 40, dtype=np.uint8)
+    right = SyntheticHand(pose="point", cx=0.72, handedness=HandSide.RIGHT)
+    right_obs = right.observation()
+    action = SyntheticHand(pose="two", cx=0.28, scissor_ratio=0.40, handedness=HandSide.LEFT)
+    action_obs = action.observation()
+    hands = [
+        PreviewHand(observation=right_obs, role="pointer", label="Puntero · derecha"),
+        PreviewHand(observation=action_obs, role="actions", label="Acciones · izquierda"),
+    ]
+    drawn = render_preview(
+        frame,
+        action_obs,
+        width=640,
+        height=360,
+        hands=hands,
+        scissor=ScissorGuide(phase="open", two_fingers=True, middle_raised=True),
+        pointer_norm=(0.6, 0.4),
+    )
+    assert drawn.shape == (360, 640, 3)
+    flat = drawn.reshape(-1, 3)
+    # Turquesa para la mano del puntero y ámbar para la de acciones.
+    assert np.any(np.all(flat == (186, 208, 53), axis=1))
+    assert np.any(np.all(flat == (90, 190, 245), axis=1))
+
+    without_guide = render_preview(
+        frame,
+        action_obs,
+        width=640,
+        height=360,
+        hands=hands,
+        pointer_norm=(0.6, 0.4),
+    )
+    assert np.count_nonzero(drawn != without_guide) > 80
+
+    # Sin observación principal se dibujan igualmente ambas manos.
+    only_hands = render_preview(frame, None, width=640, height=360, hands=hands)
+    assert np.count_nonzero(only_hands != render_preview(frame, width=640, height=360)) > 100
+
+
+def test_gesture_display_two_hands_hints() -> None:
+    two = dict(
+        hand_mode=HandMode.TWO_HANDS,
+        pointer_hand=HandSide.RIGHT,
+        pointer_present=True,
+        action_present=True,
+    )
+    waiting = gesture_display(snap(hand_present=False, gesture=Gesture.NO_HAND, **two))
+    assert waiting.title == "Esperando tus manos"
+    assert "derecha" in waiting.hint and "izquierda" in waiting.hint
+
+    move = gesture_display(snap(gesture=Gesture.MOVE, **two))
+    assert move.title == "Mover puntero"
+    assert "derecha" in move.hint
+    assert "izquierda" not in move.hint
+
+    move_alone = gesture_display(
+        snap(
+            gesture=Gesture.MOVE,
+            hand_mode=HandMode.TWO_HANDS,
+            pointer_hand=HandSide.RIGHT,
+            pointer_present=True,
+            action_present=False,
+        )
+    )
+    assert "Acerca la mano izquierda" in move_alone.hint
+
+    neutral = gesture_display(snap(gesture=Gesture.NEUTRAL, **two))
+    assert "derecha" in neutral.hint and "izquierda" in neutral.hint
+
+    click = gesture_display(snap(gesture=Gesture.LEFT_CLICK, **two))
+    assert click.hint.startswith("Con la mano izquierda:")
+
+    pause_hold = gesture_display(
+        snap(
+            gesture=Gesture.NEUTRAL,
+            hold_action=HoldAction.PAUSE,
+            hold_progress=0.4,
+            **two,
+        )
+    )
+    assert pause_hold.hold_text == "Mantén el puño con la mano izquierda para pausar"
+
+    paused = gesture_display(
+        snap(paused=True, gesture=Gesture.PAUSED, hand_present=False, **two)
+    )
+    assert "mano izquierda" in paused.hint
+
+    # Si se elige la izquierda como puntero, las pistas se intercambian.
+    swapped = gesture_display(
+        snap(
+            gesture=Gesture.MOVE,
+            hand_mode=HandMode.TWO_HANDS,
+            pointer_hand=HandSide.LEFT,
+            pointer_present=True,
+            action_present=False,
+        )
+    )
+    assert "izquierda" in swapped.hint and "derecha" in swapped.hint

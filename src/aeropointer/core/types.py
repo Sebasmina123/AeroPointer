@@ -16,18 +16,38 @@ class Point:
     z: float = 0.0
 
 
+class HandSide(StrEnum):
+    """Mano física del usuario (etiqueta de MediaPipe con imagen espejada)."""
+
+    LEFT = "left"
+    RIGHT = "right"
+
+    @property
+    def opposite(self) -> HandSide:
+        return HandSide.RIGHT if self is HandSide.LEFT else HandSide.LEFT
+
+
+class HandMode(StrEnum):
+    """Cómo se reparten el trabajo las manos."""
+
+    SINGLE = "single"
+    TWO_HANDS = "two_hands"
+
+
 @dataclass(frozen=True, slots=True)
 class HandObservation:
     """Una mano detectada en un fotograma.
 
     ``landmarks`` contiene 21 puntos en el orden estándar de MediaPipe.
     ``aspect`` es ancho / alto del fotograma para trabajar con distancias
-    isotrópicas (sin deformar por la relación de aspecto).
+    isotrópicas (sin deformar por la relación de aspecto). ``handedness`` es
+    la mano física detectada por MediaPipe (``None`` si no se conoce).
     """
 
     landmarks: tuple[Point, ...]
     confidence: float = 1.0
     aspect: float = 16 / 9
+    handedness: HandSide | None = None
 
     def __post_init__(self) -> None:
         if len(self.landmarks) != 21:

@@ -11,7 +11,15 @@ import pytest
 
 from aeropointer.config import AppConfig, CameraSettings, load_config
 from aeropointer.core.gesture_engine import ActionBindings
-from aeropointer.core.types import Button, DragMode, Gesture, HandObservation, Trigger
+from aeropointer.core.types import (
+    Button,
+    DragMode,
+    Gesture,
+    HandMode,
+    HandObservation,
+    HandSide,
+    Trigger,
+)
 from aeropointer.platform.base import ScreenRect
 from aeropointer.platform.simulation import VirtualMouseBackend
 from aeropointer.runtime import controller as controller_module
@@ -54,17 +62,31 @@ class FakeDetector:
     def __init__(self, model_path: Path) -> None:
         self.model_path = model_path
         self.current: HandObservation | None = None
+        self.hands: tuple[HandObservation, ...] = ()
         self.detections = 0
         self.closed = False
         self.fail_with: str | None = None
 
-    def detect(self, frame_bgr: np.ndarray, timestamp_ms: int) -> HandObservation | None:
+    def _observations(self) -> tuple[HandObservation, ...]:
+        if self.hands:
+            return self.hands
+        if self.current is not None:
+            return (self.current,)
+        return ()
+
+    def detect_hands(
+        self, frame_bgr: np.ndarray, timestamp_ms: int
+    ) -> tuple[HandObservation, ...]:
         self.detections += 1
         if self.fail_with is not None:
             from aeropointer.vision.detector import DetectorError
 
             raise DetectorError(self.fail_with)
-        return self.current
+        return self._observations()
+
+    def detect(self, frame_bgr: np.ndarray, timestamp_ms: int) -> HandObservation | None:
+        hands = self.detect_hands(frame_bgr, timestamp_ms)
+        return hands[0] if hands else None
 
     def close(self) -> None:
         self.closed = True
@@ -96,9 +118,10 @@ def make_harness(
     camera_error: str | None = None,
     fps: int = 60,
     real_backend_error: str | None = None,
+    config: AppConfig | None = None,
 ) -> Harness:
     monkeypatch.setattr(controller_module, "ensure_model", lambda **kwargs: tmp_path / "fake.task")
-    config = AppConfig()
+    config = config or AppConfig()
     config.camera.fps = fps
     harness = Harness(controller=None, detector=None)  # type: ignore[arg-type]
     detector = FakeDetector(tmp_path / "fake.task")
@@ -256,6 +279,132 @@ def test_controller_hand_loss_releases_button(
         assert wait_until(lambda: not backend.button_is_down(Button.LEFT))
         assert wait_until(lambda: h.controller.latest_snapshot().gesture is Gesture.NO_HAND)
         assert wait_until(lambda: not h.controller.latest_snapshot().hand_present)
+    finally:
+        h.controller.stop()
+
+
+# ------------------------------------------------------------------ dos manos
+def test_controller_two_hands_pointer_moves_and_action_hand_clicks_drags(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = AppConfig(hand_mode=HandMode.TWO_HANDS, pointer_hand=HandSide.RIGHT)
+    h = make_harness(monkeypatch, tmp_path, config=config)
+    pointer = SyntheticHand(
+        pose="point", cx=0.68, cy=0.55, handedness=HandSide.RIGHT
+    )
+    action = SyntheticHand(
+        pose="point", cx=0.30, cy=0.62, handedness=HandSide.LEFT
+    )
+    h.detector.hands = (pointer.observation(), action.observation())
+    h.controller.start()
+    try:
+        assert wait_until(
+            lambda: (
+                h.controller.latest_snapshot().pointer_present
+                and h.controller.latest_snapshot().action_present
+                and h.snapshot_gesture(Gesture.MOVE)
+            )
+        )
+        snap = h.controller.latest_snapshot()
+        assert snap.hand_mode is HandMode.TWO_HANDS
+        assert snap.pointer_hand is HandSide.RIGHT
+        assert snap.action_hand is HandSide.LEFT
+
+        backend = h.backends[0]
+        tip_x, tip_y = pointer.index_tip
+        nx = (tip_x - 0.18) / (0.82 - 0.18)
+        ny = (tip_y - 0.14) / (0.78 - 0.14)
+        expected_px = (round(nx * 999), round(ny * 499))
+        assert wait_until(lambda: backend.cursor_position() == expected_px)
+
+        # Mover la mano de acciones no debe mover el cursor: solo manda la del puntero.
+        moved_action = action.moved(dx=0.2)
+        h.detector.hands = (pointer.observation(), moved_action.observation())
+        time.sleep(0.15)
+        assert backend.cursor_position() == expected_px
+
+        # La pinza de la mano de acciones pulsa el botón izquierdo donde apunta la otra.
+        pinched = action.with_pinch(0.1)
+        h.detector.hands = (pointer.observation(), pinched.observation())
+        assert wait_until(lambda: backend.button_is_down(Button.LEFT))
+        assert wait_until(
+            lambda: h.controller.latest_snapshot().gesture is Gesture.LEFT_CLICK
+        )
+
+        # Si el puntero se mueve con el botón pulsado, se convierte en arrastre.
+        moved_pointer = pointer.moved(dx=0.05)
+        h.detector.hands = (moved_pointer.observation(), pinched.observation())
+        assert wait_until(lambda: h.controller.latest_snapshot().dragging)
+        assert h.snapshot_gesture(Gesture.DRAG)
+        new_tip_x, new_tip_y = moved_pointer.index_tip
+        new_nx = (new_tip_x - 0.18) / (0.82 - 0.18)
+        new_ny = (new_tip_y - 0.14) / (0.78 - 0.14)
+        assert wait_until(
+            lambda: backend.cursor_position()
+            == (round(new_nx * 999), round(new_ny * 499))
+        )
+
+        # Soltar la pinza de la mano de acciones suelta el botón.
+        h.detector.hands = (
+            moved_pointer.observation(),
+            action.with_pinch(0.8).observation(),
+        )
+        assert wait_until(lambda: not backend.button_is_down(Button.LEFT))
+        assert wait_until(lambda: not h.controller.latest_snapshot().dragging)
+
+        # Con la mano de acciones ausente, la del puntero sigue moviendo.
+        h.detector.hands = (moved_pointer.observation(),)
+        assert wait_until(lambda: not h.controller.latest_snapshot().action_present)
+        assert wait_until(lambda: h.controller.latest_snapshot().pointer_present)
+        assert h.snapshot_gesture(Gesture.MOVE)
+    finally:
+        h.controller.stop()
+
+
+def test_controller_two_hands_swapped_pointer_hand_and_hot_switch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = AppConfig(hand_mode=HandMode.TWO_HANDS, pointer_hand=HandSide.LEFT)
+    h = make_harness(monkeypatch, tmp_path, config=config)
+    left_pointer = SyntheticHand(
+        pose="point", cx=0.28, cy=0.55, handedness=HandSide.LEFT
+    )
+    right_action = SyntheticHand(
+        pose="point", cx=0.72, cy=0.55, handedness=HandSide.RIGHT
+    )
+    h.detector.hands = (left_pointer.observation(), right_action.observation())
+    h.controller.start()
+    try:
+        assert wait_until(
+            lambda: (
+                h.controller.latest_snapshot().pointer_present
+                and h.controller.latest_snapshot().action_present
+                and h.snapshot_gesture(Gesture.MOVE)
+            )
+        )
+        backend = h.backends[0]
+        tip_x, _ = left_pointer.index_tip
+        nx = (tip_x - 0.18) / (0.82 - 0.18)
+        assert wait_until(lambda: backend.cursor_position()[0] == round(nx * 999))
+
+        # La pinza de la mano derecha (acciones) pulsa el botón.
+        pinched = right_action.with_pinch(0.1)
+        h.detector.hands = (left_pointer.observation(), pinched.observation())
+        assert wait_until(lambda: backend.button_is_down(Button.LEFT))
+
+        # Cambiar en caliente a modo de una mano libera el botón y actualiza el estado.
+        h.controller.set_hand_mode(HandMode.SINGLE)
+        assert wait_until(lambda: not backend.button_is_down(Button.LEFT))
+        assert wait_until(
+            lambda: h.controller.latest_snapshot().hand_mode is HandMode.SINGLE
+        )
+        h.controller.set_pointer_hand(HandSide.RIGHT)
+        assert wait_until(
+            lambda: h.controller.latest_snapshot().pointer_hand is HandSide.RIGHT
+        )
+        saved = load_config(h.controller.config_file)
+        assert saved.hand_mode is HandMode.SINGLE
+        assert saved.pointer_hand is HandSide.RIGHT
     finally:
         h.controller.stop()
 

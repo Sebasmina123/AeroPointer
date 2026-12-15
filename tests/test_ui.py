@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import os
 from dataclasses import replace
@@ -13,7 +13,7 @@ from PySide6.QtGui import QImage, QMouseEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from aeropointer.config import AppConfig
-from aeropointer.core.types import DragMode, Gesture, HoldAction, Trigger
+from aeropointer.core.types import DragMode, Gesture, HandMode, HandSide, HoldAction, Trigger
 from aeropointer.runtime.controller import CalibrationProbe, RuntimeController, RuntimeSnapshot
 from aeropointer.ui import calibration as calibration_module
 from aeropointer.ui.calibration import CalibrationDialog
@@ -780,3 +780,63 @@ def test_zone_editor_dialog_drag_updates_spins_and_controller_preview(
         assert controller._preview_region is None
     finally:
         dialog.close()
+
+
+def test_main_window_two_hands_controls_update_config_and_guide(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    from aeropointer.config import load_config
+
+    config = AppConfig()
+    controller = RuntimeController(config, config_file=tmp_path / "config.json")
+    window = MainWindow(controller, RuntimeBridge(), config)
+    try:
+        assert window.two_hands_toggle.isChecked() is False
+        assert window.pointer_hand_combo.isEnabled() is False
+        assert window.pointer_hand_combo.currentData() == HandSide.RIGHT.value
+        assert "Una sola mano" in window.hands_hint.text()
+
+        window.two_hands_toggle.setChecked(True)
+        qapp.processEvents()
+        assert controller.config.hand_mode is HandMode.TWO_HANDS
+        assert window.pointer_hand_combo.isEnabled() is True
+        hint = window.hands_hint.text().lower()
+        assert "derecha" in hint and "izquierda" in hint
+        guide_text = " ".join(row.hint_label.text().lower() for row in window._guide_rows)
+        assert "mano derecha" in guide_text
+        assert "mano izquierda" in guide_text
+
+        # Elegir la izquierda como mano del puntero intercambia los papeles.
+        window.pointer_hand_combo.setCurrentIndex(
+            window.pointer_hand_combo.findData(HandSide.LEFT.value)
+        )
+        qapp.processEvents()
+        assert controller.config.pointer_hand is HandSide.LEFT
+        assert controller.config.action_hand is HandSide.RIGHT
+        assert "izquierda mueve" in window.hands_hint.text().lower()
+        guide_text = " ".join(row.hint_label.text().lower() for row in window._guide_rows)
+        assert "con la mano derecha" in guide_text
+
+        saved = load_config(controller.config_file)
+        assert saved.hand_mode is HandMode.TWO_HANDS
+        assert saved.pointer_hand is HandSide.LEFT
+
+        # Volver a una mano deshabilita el selector pero conserva la preferencia.
+        window.two_hands_toggle.setChecked(False)
+        qapp.processEvents()
+        assert controller.config.hand_mode is HandMode.SINGLE
+        assert window.pointer_hand_combo.isEnabled() is False
+        saved = load_config(controller.config_file)
+        assert saved.hand_mode is HandMode.SINGLE
+        assert saved.pointer_hand is HandSide.LEFT
+
+        # Una ventana nueva refleja el estado guardado.
+        window2 = MainWindow(controller, RuntimeBridge(), saved)
+        try:
+            assert window2.two_hands_toggle.isChecked() is False
+            assert window2.pointer_hand_combo.currentData() == HandSide.LEFT.value
+        finally:
+            window2.close()
+    finally:
+        window.close()
+

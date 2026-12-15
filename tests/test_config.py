@@ -13,13 +13,17 @@ from aeropointer.config import (
     save_config,
 )
 from aeropointer.core.gesture_engine import ActionBindings
-from aeropointer.core.types import DragMode, Trigger
+from aeropointer.core.types import DragMode, HandMode, HandSide, Trigger
 
 
 def test_defaults_are_safe() -> None:
     config = AppConfig()
     assert config.start_in_simulation is True
     assert config.show_hud is True
+    assert config.hand_mode is HandMode.SINGLE
+    assert config.pointer_hand is HandSide.RIGHT
+    assert config.action_hand is HandSide.LEFT
+    assert config.two_hands is False
     assert config.camera == CameraSettings()
     assert config.pointer.active_region == (0.18, 0.14, 0.82, 0.78)
     assert config.pointer.smoothing == 50
@@ -34,7 +38,11 @@ def test_defaults_are_safe() -> None:
 
 def test_save_and_load_round_trip(tmp_path: Path) -> None:
     path = tmp_path / "sub" / "config.json"
-    config = AppConfig(show_hud=False)
+    config = AppConfig(
+        show_hud=False,
+        hand_mode=HandMode.TWO_HANDS,
+        pointer_hand=HandSide.LEFT,
+    )
     config.pointer.smoothing = 80
     config.pointer.stabilization = 70
     config.pointer = config.pointer.with_region((0.1, 0.2, 0.9, 0.8))
@@ -51,6 +59,9 @@ def test_save_and_load_round_trip(tmp_path: Path) -> None:
 
     loaded = load_config(path)
     assert loaded.show_hud is False
+    assert loaded.hand_mode is HandMode.TWO_HANDS
+    assert loaded.pointer_hand is HandSide.LEFT
+    assert loaded.action_hand is HandSide.RIGHT
     assert loaded.pointer.smoothing == 80
     assert loaded.pointer.stabilization == 70
     assert loaded.pointer.active_region == (0.1, 0.2, 0.9, 0.8)
@@ -81,8 +92,10 @@ def test_missing_or_corrupt_file_falls_back_to_defaults(tmp_path: Path) -> None:
 def test_out_of_range_and_wrong_types_are_sanitized(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     raw = {
-        "schema_version": 2,
+        "schema_version": 3,
         "show_hud": False,
+        "hand_mode": "volar",
+        "pointer_hand": 7,
         "camera": {"index": -4, "width": 99999, "height": "grande", "fps": 500},
         "pointer": {
             "active_x_min": 0.5,
@@ -102,6 +115,8 @@ def test_out_of_range_and_wrong_types_are_sanitized(tmp_path: Path) -> None:
     }
     path.write_text(json.dumps(raw), encoding="utf-8")
     loaded = load_config(path)
+    assert loaded.hand_mode is HandMode.SINGLE
+    assert loaded.pointer_hand is HandSide.RIGHT
     assert loaded.camera.index == 0
     assert loaded.camera.width == 3840
     assert loaded.camera.height == CameraSettings().height
@@ -193,7 +208,35 @@ def test_old_config_gets_new_gesture_defaults_and_keeps_preferences(tmp_path: Pa
     # Al guardar de nuevo se escribe la versión actual del esquema.
     saved = save_config(loaded, path)
     saved_raw = json.loads(saved.read_text(encoding="utf-8"))
-    assert saved_raw["schema_version"] == 2
+    assert saved_raw["schema_version"] == 3
+
+
+def test_v2_config_migrates_with_single_hand_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    raw = {
+        "schema_version": 2,
+        "show_hud": False,
+        "pointer": {"smoothing": 15, "stabilization": 80},
+        "gesture": {"scroll_gain": 27.0, "vertical_tap_distance": 0.07},
+        "actions": {
+            "left_click": "scissor",
+            "right_click": "vertical_tap",
+            "drag": "index_hold",
+        },
+    }
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    loaded = load_config(path)
+    # Las preferencias se conservan y las manos arrancan en modo seguro de una mano.
+    assert loaded.hand_mode is HandMode.SINGLE
+    assert loaded.pointer_hand is HandSide.RIGHT
+    assert loaded.show_hud is False
+    assert loaded.pointer.smoothing == 15
+    assert loaded.pointer.stabilization == 80
+    assert loaded.gesture.scroll_gain == 27.0
+    assert loaded.gesture.vertical_tap_distance == 0.04
+    assert loaded.actions.left_click is Trigger.SCISSOR
+    assert loaded.actions.right_click is Trigger.VERTICAL_TAP
+    assert loaded.actions.drag is DragMode.INDEX_HOLD
 
 
 def test_invalid_actions_fall_back_to_safe_defaults(tmp_path: Path) -> None:

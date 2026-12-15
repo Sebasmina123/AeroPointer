@@ -46,6 +46,7 @@ AeroPointer convierte la webcam en un dispositivo de entrada. Detecta los puntos
 - **Zona activa a tu medida y muy pequeña**: elige un área cómoda de hasta un **5 %** por lado y colócala en cualquier parte de la vista (0–100 %). Puedes usar el asistente de cuatro esquinas o el **editor manual** con 8 tiradores, campos X1/X2/Y1/Y2 y vista previa en vivo.
 - **Acciones configurables**: decide qué gesto hace clic izquierdo, clic derecho y cuánto arrastra. La **pinza** sigue siendo la opción por defecto; si te resulta incómoda, la **tijera (✌️)** y el **toque vertical** son alternativas para hacer clic sin pinzar.
 - **Gestos completos**: mover, clic izquierdo, doble clic, arrastrar, clic derecho, scroll, pausa y reanudación.
+- **Modo dos manos opcional**: una mano mueve el puntero y la otra hace clic, arrastra, scroll y pausa. Tú eliges qué mano es cuál en la tarjeta **Manos**; el modo de una mano sigue siendo el de por defecto.
 - **Modo simulación por defecto**: al abrir la app tu mouse **no** se mueve hasta que lo actives expresamente.
 - **HUD flotante**: vista previa y gesto actual siempre encima, incluso con otra aplicación a pantalla completa.
 - **Bandeja del sistema**: el panel se puede ocultar y AeroPointer sigue trabajando en segundo plano.
@@ -69,6 +70,19 @@ La tabla muestra la configuración **por defecto**. En la tarjeta **Acciones** d
 | 🖐️ **Tres dedos** | Levanta índice, medio y anillo y sube o baja la mano. | Scroll arriba / abajo. |
 | ✊ **Puño mantenido** | Cierra el puño y mantenlo ~0,6 s. | Pausa los gestos. |
 | 🖐️ **Palma mantenida** | Abre la palma y mantenla ~0,6 s. | Reanuda los gestos. |
+
+### Modo dos manos (opcional)
+
+En la tarjeta **Manos** activa **Modo dos manos** y elige la **Mano del puntero** (la derecha por defecto). La otra mano se convierte en la **mano de acciones**:
+
+- La mano del puntero **solo mueve** el cursor cuando levanta el índice; no hace clics, scroll ni pausa.
+- La mano de acciones hace los clics, el scroll, la pausa y el arrastre según la tarjeta **Acciones**.
+- Para **arrastrar**, mantén pulsado el botón con la mano de acciones (por ejemplo, con la pinza) y mueve la mano del puntero; al soltar el botón termina el arrastre.
+- Si la mano de acciones desaparece, se suelta cualquier botón pulsado y la mano del puntero puede seguir moviendo. Si desaparece la mano del puntero con un botón pulsado, también se suelta. Durante la pausa el puntero queda congelado.
+- En la vista previa cada mano se dibuja con su color y su etiqueta («Puntero» en turquesa, «Acciones» en ámbar), y la guía de tijera se muestra sobre la mano de acciones.
+- Puedes cambiar de modo o de mano en caliente: se sueltan los botones antes del cambio y la pausa se conserva.
+
+MediaPipe deduce la lateralidad de cada mano en la imagen espejada; si no la da, se usa la mitad izquierda o derecha del encuadre. Si la detección confunde las manos, mantén ambas completas y con la palma hacia la cámara.
 
 ### Acciones configurables
 
@@ -105,7 +119,7 @@ AeroPointer está pensado para usarse sin miedo en un equipo real:
 
 - **Siempre arranca en simulación.** El estado del interruptor «Control real del mouse» nunca se guarda en la configuración: cada vez que abres la app, el mouse está a salvo hasta que pulses el interruptor y confirmes el aviso.
 - **Atajo de emergencia global: `Ctrl + Alt + Espacio`.** Pausa o reanuda al instante desde cualquier aplicación y libera de inmediato cualquier botón que estuviera pulsado. No instala hooks de teclado ni pide permisos de administrador.
-- **Liberación automática de botones** si se pierde la mano, si se pausa, si se cierra la app, si falla la salida del puntero o si cambias las acciones mientras hay un botón pulsado.
+- **Liberación automática de botones** si se pierde la mano (en modo dos manos, cualquiera de las dos), si se pausa, si se cambia de modo o de mano del puntero, si se cierra la app, si falla la salida del puntero o si cambias las acciones mientras hay un botón pulsado.
 - **Calibración y edición sin efectos colaterales**: mientras el asistente o el editor de zona están abiertos, los gestos se suspenden y la palma no puede reanudar la sesión. El editor solo muestra una zona provisional en la vista previa hasta que pulsas «Aplicar zona»; «Cancelar» conserva la zona anterior.
 - **Sin imágenes guardadas ni enviadas.** Los fotogramas viven solo en memoria: no se escriben en disco, no se suben a ningún servidor y no hay telemetría. La única descarga de red es el modelo público de manos (~8 MB), verificado con SHA-256.
 - **Sin dependencias nativas opacas**: el movimiento y los clics se inyectan con `SendInput` mediante `ctypes`, y MediaPipe/OpenCV se ejecutan en local.
@@ -152,7 +166,7 @@ aeropointer
 2. **Colócate frente a la cámara**: con buena luz frontal y la mano a unos 40–80 cm. Verás tu mano en la vista previa con el esqueleto dibujado.
 3. **Prueba en simulación**: el indicador superior dirá «Simulación». La vista previa muestra el puntero virtual y la zona activa; el mouse real no se mueve.
 4. **Ajusta tu zona** (opcional pero muy recomendado): pulsa **Calibrar zona** y sigue las cuatro esquinas que propone el asistente, o pulsa **Editar zona** para colocar y redimensionar la zona manualmente con 8 tiradores, arrastrando toda la zona o escribiendo X1/X2/Y1/Y2 en %. Puedes hacerla tan pequeña como un 5 % por lado y situarla en cualquier parte de la vista (0–100 %). Cuanto más cómoda sea, menos tendrás que estirar el brazo.
-5. **Elige tus acciones** (opcional): en la tarjeta **Acciones** decide qué gesto hace clic izquierdo, clic derecho y cómo se arrastra. Por defecto todo funciona con pinza; si prefieres no pinzar, prueba **Tijera (✌️)** o **Toque vertical** como clic izquierdo.
+5. **Elige tus acciones y manos** (opcional): en la tarjeta **Acciones** decide qué gesto hace clic izquierdo, clic derecho y cómo se arrastra. Por defecto todo funciona con pinza; si prefieres no pinzar, prueba **Tijera (✌️)** o **Toque vertical** como clic izquierdo. En la tarjeta **Manos** puedes activar el **Modo dos manos** y elegir qué mano mueve el puntero; la otra hará los clics.
 6. **Activa el control real**: pulsa el interruptor **Control real del mouse** y confirma el aviso. El indicador pasará a «En vivo».
 7. **Para pausar**: cierra el puño 0,6 s, pulsa **Pausar** o usa `Ctrl + Alt + Espacio`. Para volver, abre la palma 0,6 s, pulsa **Reanudar** o repite el atajo.
 8. **Ajusta la sensación**: **Estabilización** reduce el temblor en reposo, **Suavizado** regula la reacción del filtro y **Velocidad de scroll** la rueda. Se aplican al instante y se guardan solos.
@@ -186,11 +200,11 @@ AeroPointer guarda todo en `%LOCALAPPDATA%\AeroPointer\`:
 
 | Archivo | Contenido |
 | :--- | :--- |
-| `config.json` | Ajustes de cámara, zona activa, estabilización, suavizado, acciones, scroll y preferencia del HUD. |
+| `config.json` | Ajustes de cámara, zona activa, estabilización, suavizado, acciones, modo de manos, scroll y preferencia del HUD. |
 | `models\hand_landmarker.task` | Modelo de detección de manos (regenerable con `download-model`). |
 | `logs\aeropointer.log` | Registro rotativo de la última ejecución (máximo ~3 MB). |
 
-- La configuración se escribe de forma **atómica** y se sanea al cargar: valores fuera de rango o tipos incorrectos vuelven a sus valores por defecto.
+- La configuración se escribe de forma **atómica** y se sanea al cargar: valores fuera de rango o tipos incorrectos vuelven a sus valores por defecto. Las configuraciones anteriores se migran conservando tus preferencias; las que no tenían modo de manos arrancan en modo de una mano con la derecha como puntero.
 - Puedes forzar otra ubicación del modelo con la variable de entorno `AEROPOINTER_MODEL`.
 - El botón **Restablecer** devuelve la zona activa, la estabilización, el suavizado y la velocidad de scroll a sus valores iniciales; las acciones configurables se conservan.
 - La zona activa puede colocarse en cualquier parte de la vista (0–100 % en ambos ejes) y debe medir al menos un **5 %** de ancho y de alto; si se intenta hacer más pequeña, se restablece el eje afectado a la zona por defecto.
@@ -235,6 +249,7 @@ En [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) tienes el detalle de cada mód
 | El toque vertical no hace clic | Baja y sube el índice de forma breve sin bajar más de ~16 % de la altura ni tardar más de ~0,9 s; si el gesto se alarga o el dedo se queda abajo se interpreta como movimiento. |
 | La tijera no hace clic | Comprueba en la vista previa que aparecen dos bolitas (índice y medio) y la etiqueta «Tijera lista» al separarlos. Si solo sale la del índice, el dedo medio no se está detectando como levantado: extiéndelo más y mantén anular y meñique recogidos. Si sale «Separa y junta», separa más índice y medio antes de juntarlos. También puedes curvar ligeramente los dedos al cerrar; no hace falta cerrar el puño. |
 | Los gestos no se detectan bien | Busca luz frontal, evita fondos con mucho movimiento y mantén la mano completa dentro del encuadre. |
+| El modo dos manos no hace clic o mueve con la mano equivocada | Mira en la vista previa qué mano lleva la etiqueta «Puntero» y cuál «Acciones»; si están cambiadas, invierte **Mano del puntero** en la tarjeta **Manos**. Recuerda que en modo dos manos una mano solo mueve y la otra solo hace clics, scroll, arrastre y pausa. |
 | El atajo `Ctrl + Alt + Espacio` no responde | Alguna aplicación puede estar capturándolo. Usa el botón **Pausar** del panel; el botón de emergencia de la interfaz siempre está disponible. |
 | La app no arranca y no sé por qué | Mira `%LOCALAPPDATA%\AeroPointer\logs\aeropointer.log` o lanza `uv run aeropointer run --verbose`. |
 
@@ -261,6 +276,7 @@ uv run mypy                          # tipado estricto
 - [x] Calibración guiada de la zona activa.
 - [x] Editor manual de zona activa (mínimo 5 %, colocable en cualquier parte) y estabilización ajustable.
 - [x] Acciones configurables con tijera, toque vertical y toque de índice como alternativas a la pinza.
+- [x] Modo dos manos opcional con mano del puntero y mano de acciones configurables.
 - [x] HUD flotante, bandeja del sistema y atajo global de emergencia.
 - [ ] Instalador de Windows (MSI/Inno Setup) con acceso directo y arranque automático opcional.
 - [ ] Selector de cámara y resolución desde la interfaz.

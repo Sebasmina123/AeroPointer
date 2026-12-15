@@ -27,14 +27,21 @@ from aeropointer.config import (
     load_config,
     save_config,
 )
-from aeropointer.core.gesture_engine import ActionBindings, GestureEngine
-from aeropointer.core.landmarks import HandGeometry
+from aeropointer.core.gesture_engine import (
+    ActionBindings,
+    GestureRouter,
+    route_observations,
+)
+from aeropointer.core.landmarks import HandFeatures, HandGeometry
 from aeropointer.core.types import (
     ButtonDown,
     ButtonUp,
     Click,
     EngineResult,
     Gesture,
+    HandMode,
+    HandObservation,
+    HandSide,
     HoldAction,
     MoveTo,
     PointerCommand,
@@ -48,7 +55,7 @@ from aeropointer.runtime.pointer import ActiveRegion, PointerMapper, PointerOutp
 from aeropointer.vision.camera import CameraError, CameraStream
 from aeropointer.vision.detector import DetectorError, MediaPipeHandDetector
 from aeropointer.vision.model import ModelError, ensure_model
-from aeropointer.vision.overlay import ScissorGuide, render_preview
+from aeropointer.vision.overlay import PreviewHand, ScissorGuide, render_preview
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +67,10 @@ SnapshotCallback = Callable[["RuntimeSnapshot"], None]
 PreviewCallback = Callable[[np.ndarray], None]
 BackendFactory = Callable[[bool], MouseBackend]
 DetectorFactory = Callable[[Path], MediaPipeHandDetector]
+
+
+def _side_label(side: HandSide) -> str:
+    return "derecha" if side is HandSide.RIGHT else "izquierda"
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +96,10 @@ class RuntimeSnapshot:
     hold_action: HoldAction | None = None
     hold_progress: float = 0.0
     hand_present: bool = False
+    hand_mode: HandMode = HandMode.SINGLE
+    pointer_hand: HandSide = HandSide.RIGHT
+    pointer_present: bool = False
+    action_present: bool = False
     fps: float = 0.0
     inference_ms: float = 0.0
     scroll_direction: int = 0
@@ -104,6 +119,15 @@ class RuntimeSnapshot:
         if self.paused:
             return "paused"
         return "simulation" if self.simulated else "live"
+
+    @property
+    def two_hands(self) -> bool:
+        return self.hand_mode is HandMode.TWO_HANDS
+
+    @property
+    def action_hand(self) -> HandSide:
+        """Mano que hace clic, arrastre y scroll en el modo dos manos."""
+        return self.pointer_hand.opposite
 
 
 class RuntimeController:
@@ -142,6 +166,8 @@ class RuntimeController:
             loading=True,
             notice="Iniciando…",
             simulated=self._desired_simulated,
+            hand_mode=self._config.hand_mode,
+            pointer_hand=self._config.pointer_hand,
             active_region=self._config.pointer.active_region,
             actions=self._config.actions,
         )
@@ -297,6 +323,16 @@ class RuntimeController:
         config.show_hud = bool(show)
         self._commit(config)
 
+    def set_hand_mode(self, mode: HandMode) -> None:
+        config = self.config
+        config.hand_mode = mode if isinstance(mode, HandMode) else HandMode.SINGLE
+        self._commit(config)
+
+    def set_pointer_hand(self, side: HandSide) -> None:
+        config = self.config
+        config.pointer_hand = side if isinstance(side, HandSide) else HandSide.RIGHT
+        self._commit(config)
+
     def reset_pointer_settings(self) -> None:
         config = self.config
         config.pointer = config.pointer.with_region(DEFAULT_REGION)
@@ -329,10 +365,14 @@ class RuntimeController:
             simulated = self._desired_simulated
             region = self._preview_region or self._config.pointer.active_region
             actions = self._config.actions
+            hand_mode = self._config.hand_mode
+            pointer_hand = self._config.pointer_hand
         return RuntimeSnapshot(
             loading=True,
             notice=notice,
             simulated=simulated,
+            hand_mode=hand_mode,
+            pointer_hand=pointer_hand,
             active_region=region,
             actions=actions,
         )
@@ -354,7 +394,7 @@ class RuntimeController:
         output: PointerOutput | None = None
         camera: CameraStream | None = None
         detector: MediaPipeHandDetector | None = None
-        engine: GestureEngine | None = None
+        engine: GestureRouter | None = None
         final_error: str | None = None
 
         try:
@@ -377,7 +417,14 @@ class RuntimeController:
             with self._lock:
                 self._output = output
 
-            engine = GestureEngine(config.gesture, config.actions)
+            engine = GestureRouter(
+                config.gesture,
+                config.actions,
+                config.hand_mode,
+                config.pointer_hand,
+            )
+            hand_mode = config.hand_mode
+            pointer_hand = config.pointer_hand
             mapper = PointerMapper(
                 region, config.pointer.smoothing, config.pointer.stabilization
             )
@@ -399,6 +446,8 @@ class RuntimeController:
                 notice="",
                 simulated=output.simulated,
                 paused=engine.paused,
+                hand_mode=hand_mode,
+                pointer_hand=pointer_hand,
                 active_region=region,
                 pointer_norm=output.current_position(),
                 actions=engine.actions,
@@ -445,8 +494,19 @@ class RuntimeController:
                 if updated is not None:
                     new_cfg, region = updated
                     previous_actions = engine.actions
+                    previous_hands = (engine.mode, engine.pointer_hand)
                     engine.set_settings(new_cfg.gesture)
                     engine.set_actions(new_cfg.actions)
+                    if previous_hands != (new_cfg.hand_mode, new_cfg.pointer_hand):
+                        release_commands = engine.set_mode(
+                            new_cfg.hand_mode, new_cfg.pointer_hand, now
+                        )
+                        for command in release_commands:
+                            self._execute(command, mapper, output, now)
+                        output.release_all()
+                        mapper.reset()
+                        hand_mode = new_cfg.hand_mode
+                        pointer_hand = new_cfg.pointer_hand
                     if previous_actions != engine.actions:
                         # El motor canceló pinza/arrastre en curso; liberamos
                         # también el botón físico para no dejarlo pulsado.
@@ -476,25 +536,29 @@ class RuntimeController:
 
                 started = time.perf_counter()
                 try:
-                    observation = detector.detect(frame, int(now * 1000))
+                    observations = detector.detect_hands(frame, int(now * 1000))
                 except DetectorError as exc:
                     logger.exception("Fallo del detector")
                     frame_error = str(exc)
-                    observation = None
+                    observations = ()
                 else:
                     frame_error = None
                 inference_ms = (time.perf_counter() - started) * 1000.0
 
+                pointer_obs, action_obs = route_observations(
+                    observations, hand_mode, pointer_hand
+                )
+
                 # Sonda para el asistente de calibración (independiente del motor).
                 probe = CalibrationProbe()
-                features = None
-                if observation is not None:
+                probe_features: HandFeatures | None = None
+                if pointer_obs is not None:
                     try:
-                        features = HandGeometry(observation).features()
+                        probe_features = HandGeometry(pointer_obs).features()
                         probe = CalibrationProbe(
                             hand_present=True,
-                            index_tip=(features.index_tip_x, features.index_tip_y),
-                            pointing=features.is_point,
+                            index_tip=(probe_features.index_tip_x, probe_features.index_tip_y),
+                            pointing=probe_features.is_point,
                         )
                     except Exception:  # pragma: no cover - geometría defensiva
                         logger.debug("No se pudieron calcular características", exc_info=True)
@@ -504,11 +568,15 @@ class RuntimeController:
                 if calibrating:
                     result = EngineResult(
                         gesture=Gesture.PAUSED,
-                        hand_present=observation is not None,
+                        hand_present=bool(pointer_obs or action_obs),
                         paused=True,
                     )
+                    pointer_present = pointer_obs is not None
+                    action_present = action_obs is not None
                 else:
-                    result = engine.process(observation, now)
+                    result = engine.process(observations, now)
+                    pointer_present = engine.pointer_present
+                    action_present = engine.action_present
 
                 for command in result.commands:
                     self._execute(command, mapper, output, now)
@@ -532,6 +600,10 @@ class RuntimeController:
                     hold_action=result.hold_action,
                     hold_progress=result.hold_progress,
                     hand_present=result.hand_present,
+                    hand_mode=hand_mode,
+                    pointer_hand=pointer_hand,
+                    pointer_present=pointer_present,
+                    action_present=action_present,
                     fps=fps,
                     inference_ms=inference_ms,
                     scroll_direction=result.scroll_direction,
@@ -555,31 +627,68 @@ class RuntimeController:
                         except Exception:  # pragma: no cover
                             logger.exception("Error en el callback de estado")
 
-                scissor_guide: ScissorGuide | None = None
+                # En el modo dos manos la tijera y las acciones son cosa de la
+                # mano de acciones; en el de una mano, de la única mano.
+                guide_obs: HandObservation | None = (
+                    action_obs if hand_mode is HandMode.TWO_HANDS else pointer_obs
+                )
                 actions_now = engine.actions
+                scissor_guide: ScissorGuide | None = None
                 if (
                     not calibrating
-                    and observation is not None
-                    and features is not None
+                    and guide_obs is not None
                     and (
                         actions_now.left_click is Trigger.SCISSOR
                         or actions_now.right_click is Trigger.SCISSOR
                     )
                 ):
-                    scissor_guide = ScissorGuide(
-                        phase=engine.scissor_phase,
-                        two_fingers=features.is_scissor_pose,
-                        middle_raised=features.middle_raised,
-                    )
+                    try:
+                        if guide_obs is pointer_obs and probe_features is not None:
+                            guide_features = probe_features
+                        else:
+                            guide_features = HandGeometry(guide_obs).features()
+                        scissor_guide = ScissorGuide(
+                            phase=engine.scissor_phase,
+                            two_fingers=guide_features.is_scissor_pose,
+                            middle_raised=guide_features.middle_raised,
+                        )
+                    except Exception:  # pragma: no cover - geometría defensiva
+                        scissor_guide = None
+                        logger.debug("No se pudo preparar la guía de tijera", exc_info=True)
+
+                preview_hands: list[PreviewHand] | None = None
+                preview_obs: HandObservation | None
+                if hand_mode is HandMode.TWO_HANDS:
+                    preview_hands = []
+                    if pointer_obs is not None:
+                        preview_hands.append(
+                            PreviewHand(
+                                observation=pointer_obs,
+                                role="pointer",
+                                label=f"Puntero · {_side_label(pointer_hand)}",
+                            )
+                        )
+                    if action_obs is not None:
+                        preview_hands.append(
+                            PreviewHand(
+                                observation=action_obs,
+                                role="actions",
+                                label=f"Acciones · {_side_label(pointer_hand.opposite)}",
+                            )
+                        )
+                    preview_obs = guide_obs if guide_obs is not None else pointer_obs
+                else:
+                    preview_obs = pointer_obs
 
                 preview = render_preview(
                     frame,
-                    observation,
+                    preview_obs,
                     active_region=current_region,
                     pointer_norm=output.current_position(),
                     width=PREVIEW_WIDTH,
                     height=PREVIEW_HEIGHT,
                     scissor=scissor_guide,
+                    hands=preview_hands,
                 )
                 self._publish_preview(preview)
 
@@ -619,6 +728,8 @@ class RuntimeController:
                 simulated_now = self._desired_simulated
                 region_now = self._preview_region or self._config.pointer.active_region
                 actions_now = self._config.actions
+                hand_mode_now = self._config.hand_mode
+                pointer_hand_now = self._config.pointer_hand
             final = replace(
                 base,
                 running=False,
@@ -631,6 +742,10 @@ class RuntimeController:
                 hold_action=None,
                 hold_progress=0.0,
                 hand_present=False,
+                hand_mode=hand_mode_now,
+                pointer_hand=pointer_hand_now,
+                pointer_present=False,
+                action_present=False,
                 fps=0.0,
                 inference_ms=0.0,
                 scroll_direction=0,
@@ -660,7 +775,7 @@ class RuntimeController:
     @staticmethod
     def _apply_pause_op(
         op: str,
-        engine: GestureEngine,
+        engine: GestureRouter,
         output: PointerOutput,
         mapper: PointerMapper,
         now: float,

@@ -12,6 +12,7 @@ derecho y arrastrar) mediante :class:`ActionBindings`.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 
@@ -25,7 +26,9 @@ from aeropointer.core.types import (
     DragMode,
     EngineResult,
     Gesture,
+    HandMode,
     HandObservation,
+    HandSide,
     HoldAction,
     MoveTo,
     PointerCommand,
@@ -195,6 +198,14 @@ def rebind_actions(
     return ActionBindings(left_click=left, right_click=right, drag=drag_mode).sanitized()
 
 
+class HandRole(Enum):
+    """Papel de un flujo de mano dentro del motor."""
+
+    BOTH = "both"  # una sola mano mueve y actúa
+    POINTER = "pointer"  # solo mueve el puntero
+    ACTIONS = "actions"  # solo clics, arrastre, scroll y pausa
+
+
 class _PinchPhase(Enum):
     IDLE = "idle"
     PENDING = "pending"
@@ -227,6 +238,53 @@ class _VerticalPhase(Enum):
     DOWN = "down"
 
 
+def select_single_observation(
+    observations: Sequence[HandObservation],
+) -> HandObservation | None:
+    """Elige una mano en modo de una sola mano (la de mayor tamaño aparente)."""
+    if not observations:
+        return None
+    return max(observations, key=lambda obs: HandGeometry(obs).hand_span())
+
+
+def _observation_side(obs: HandObservation) -> HandSide | None:
+    """Lateralidad de la observación; si falta, usa la posición en imagen espejada."""
+    if obs.handedness is not None:
+        return obs.handedness
+    center_x = sum(point.x for point in obs.landmarks) / len(obs.landmarks)
+    if abs(center_x - 0.5) < 0.01:
+        return None
+    return HandSide.RIGHT if center_x > 0.5 else HandSide.LEFT
+
+
+def route_observations(
+    observations: Sequence[HandObservation],
+    mode: HandMode,
+    pointer_hand: HandSide,
+) -> tuple[HandObservation | None, HandObservation | None]:
+    """Reparte las observaciones en (mano del puntero, mano de acciones).
+
+    En modo de una mano devuelve la mano principal como primera componente y
+    ``None`` como segunda. En modo dos manos cada observación se asigna según
+    su lateralidad; la mano del puntero es ``pointer_hand`` y la otra hace las
+    acciones.
+    """
+    if mode is HandMode.SINGLE:
+        return select_single_observation(observations), None
+    pointer: HandObservation | None = None
+    action: HandObservation | None = None
+    for obs in observations:
+        side = _observation_side(obs)
+        if side is pointer_hand:
+            if pointer is None or HandGeometry(obs).hand_span() > HandGeometry(pointer).hand_span():
+                pointer = obs
+        elif side is pointer_hand.opposite and (
+            action is None or HandGeometry(obs).hand_span() > HandGeometry(action).hand_span()
+        ):
+            action = obs
+    return pointer, action
+
+
 class GestureEngine:
     """Reconoce gestos y emite comandos de puntero."""
 
@@ -234,9 +292,11 @@ class GestureEngine:
         self,
         settings: GestureSettings | None = None,
         actions: ActionBindings | None = None,
+        role: HandRole = HandRole.BOTH,
     ) -> None:
         self._settings = (settings or GestureSettings()).sanitized()
         self._actions = (actions or ActionBindings()).sanitized()
+        self._role = role
         self._paused = False
         self._prev_hand_present = False
         self._last_features: HandFeatures | None = None
@@ -299,6 +359,33 @@ class GestureEngine:
     def scissor_phase(self) -> str:
         """Fase actual de la tijera para la guía visual de la vista previa."""
         return self._scissor_phase.value
+
+    @property
+    def button_held(self) -> Button | None:
+        """Botón que el motor mantiene pulsado ahora mismo, si alguno."""
+        if self._pinch_phase is _PinchPhase.DOWN and self._pinch_button_held is not None:
+            return self._pinch_button_held
+        if self._index_dragging:
+            return Button.LEFT
+        return None
+
+    def release_hold(self, now: float) -> tuple[PointerCommand, ...]:
+        """Suelta botones pulsados y reinicia la actividad sin pausar."""
+        commands = self._release_held_buttons()
+        if not commands:
+            return ()
+        self._reset_activity()
+        self._pinch_ready_at = now + self._settings.pinch_release_cooldown_ms / 1000.0
+        f = self._last_features
+        self._suppress_pinch = bool(
+            f is not None and f.pinch_ratio <= self._settings.pinch_exit
+        )
+        return commands
+
+    def reset_presence(self) -> None:
+        """Olvida la mano actual para que la próxima observación se trate como nueva."""
+        self._prev_hand_present = False
+        self._last_features = None
 
     def set_settings(self, settings: GestureSettings) -> None:
         self._settings = settings.sanitized()
@@ -406,6 +493,16 @@ class GestureEngine:
         if not self._prev_hand_present:
             self._on_acquire(f, now)
         self._prev_hand_present = True
+
+        if self._role is HandRole.POINTER:
+            # La mano del puntero solo mueve: no hace clics, scroll ni pausa.
+            if f.is_point:
+                return EngineResult(
+                    commands=(MoveTo(f.index_tip_x, f.index_tip_y),),
+                    gesture=Gesture.MOVE,
+                    hand_present=True,
+                )
+            return EngineResult(gesture=Gesture.NEUTRAL, hand_present=True)
 
         if self._paused:
             return self._process_paused(f, now)
@@ -1089,3 +1186,357 @@ class GestureEngine:
             return resume_downward()
 
         return EngineResult(gesture=Gesture.MOVE, hand_present=True)
+
+
+class TwoHandGestureEngine:
+    """Coordina dos manos: una mueve el puntero y la otra ejecuta acciones.
+
+    Internamente usa dos :class:`GestureEngine`: uno con papel ``POINTER``
+    (solo emite ``MoveTo`` con la pose de apuntar) y otro con papel
+    ``ACTIONS`` (clics, arrastre, scroll y pausa). Los ``MoveTo`` de la mano de
+    acciones se descartan: el cursor siempre lo gobierna la mano del puntero.
+    Si la mano de acciones desaparece, su motor libera cualquier botón pulsado.
+    """
+
+    def __init__(
+        self,
+        settings: GestureSettings | None = None,
+        actions: ActionBindings | None = None,
+        pointer_hand: HandSide = HandSide.RIGHT,
+    ) -> None:
+        self._pointer_engine = GestureEngine(settings, actions, role=HandRole.POINTER)
+        self._action_engine = GestureEngine(settings, actions, role=HandRole.ACTIONS)
+        self._pointer_hand = pointer_hand
+        self._pointer_present = False
+        self._action_present = False
+        # Arrastre en dos manos: el botón lo mantiene la mano de acciones y el
+        # desplazamiento lo aporta la mano del puntero.
+        self._last_pointer_tip: tuple[float, float] | None = None
+        self._drag_anchor: tuple[float, float] | None = None
+        self._pointer_dragging = False
+        self._was_holding = False
+
+    @property
+    def pointer_hand(self) -> HandSide:
+        return self._pointer_hand
+
+    @property
+    def actions(self) -> ActionBindings:
+        return self._action_engine.actions
+
+    @property
+    def settings(self) -> GestureSettings:
+        return self._action_engine.settings
+
+    @property
+    def paused(self) -> bool:
+        return self._action_engine.paused
+
+    @property
+    def scissor_phase(self) -> str:
+        return self._action_engine.scissor_phase
+
+    @property
+    def pointer_present(self) -> bool:
+        return self._pointer_present
+
+    @property
+    def action_present(self) -> bool:
+        return self._action_present
+
+    def set_pointer_hand(self, pointer_hand: HandSide) -> None:
+        if pointer_hand is not self._pointer_hand:
+            self._pointer_hand = pointer_hand
+            self._last_pointer_tip = None
+            self._drag_anchor = None
+            self._pointer_dragging = False
+            self._was_holding = False
+
+    def set_settings(self, settings: GestureSettings) -> None:
+        self._pointer_engine.set_settings(settings)
+        self._action_engine.set_settings(settings)
+
+    def set_actions(self, actions: ActionBindings) -> None:
+        self._action_engine.set_actions(actions)
+
+    def force_pause(self, now: float) -> tuple[PointerCommand, ...]:
+        return self._action_engine.force_pause(now)
+
+    def force_resume(self, now: float) -> None:
+        self._action_engine.force_resume(now)
+
+    def release_hold(self, now: float) -> tuple[PointerCommand, ...]:
+        return self._action_engine.release_hold(now)
+
+    def reset_presence(self) -> None:
+        self._pointer_engine.reset_presence()
+        self._action_engine.reset_presence()
+        self._pointer_present = False
+        self._action_present = False
+        self._last_pointer_tip = None
+        self._drag_anchor = None
+        self._pointer_dragging = False
+        self._was_holding = False
+
+    def process(
+        self,
+        pointer_obs: HandObservation | None,
+        action_obs: HandObservation | None,
+        now: float,
+    ) -> EngineResult:
+        self._pointer_present = pointer_obs is not None
+        self._action_present = action_obs is not None
+        pointer_result = self._pointer_engine.process(pointer_obs, now)
+        held_before = self._action_engine.button_held
+        action_result = self._action_engine.process(action_obs, now)
+
+        # Los MoveTo de la mano de acciones (arrastre, toque vertical, toque de
+        # índice) no mueven el cursor: el clic cae donde esté el puntero.
+        action_commands = tuple(
+            command for command in action_result.commands if not isinstance(command, MoveTo)
+        )
+
+        # Si desaparece la mano del puntero no debe quedar ningún botón pulsado:
+        # un arrastre o una pulsación a medias se cancelan de inmediato.
+        if pointer_obs is None and (
+            held_before is not None or self._action_engine.button_held is not None
+        ):
+            release_commands = self._action_engine.release_hold(now)
+            if held_before is None:
+                # El botón se acaba de pulsar en este mismo fotograma: se
+                # descarta el ButtonDown y no se envía un ButtonUp innecesario.
+                action_commands = tuple(
+                    command
+                    for command in action_commands
+                    if not isinstance(command, (ButtonDown, ButtonUp))
+                )
+                action_result = EngineResult(
+                    gesture=Gesture.NEUTRAL,
+                    hand_present=action_result.hand_present,
+                    paused=action_result.paused,
+                    hold_action=action_result.hold_action,
+                    hold_progress=action_result.hold_progress,
+                )
+            else:
+                action_commands = action_commands + tuple(
+                    command for command in release_commands if isinstance(command, ButtonUp)
+                )
+
+        if action_result.paused:
+            # Durante la pausa el puntero queda congelado, pero sí se ejecutan
+            # los ButtonUp de liberación que devuelva el motor de acciones.
+            hand_present = pointer_result.hand_present or action_result.hand_present
+            return EngineResult(
+                commands=action_commands,
+                gesture=Gesture.PAUSED if hand_present else Gesture.NO_HAND,
+                hand_present=hand_present,
+                paused=True,
+                hold_action=action_result.hold_action,
+                hold_progress=action_result.hold_progress,
+            )
+
+        commands = tuple(pointer_result.commands) + action_commands
+        action_gesture = action_result.gesture
+
+        # Arrastre: el botón lo mantiene la mano de acciones y el desplazamiento
+        # lo aporta la mano del puntero desde que se pulsó el botón.
+        held = self._action_engine.button_held
+        actions = self._action_engine.actions
+        actions_settings = self._action_engine.settings
+        pointer_tip: tuple[float, float] | None = None
+        for command in pointer_result.commands:
+            if isinstance(command, MoveTo):
+                pointer_tip = (command.x, command.y)
+                break
+        if pointer_tip is not None:
+            self._last_pointer_tip = pointer_tip
+
+        if held is None:
+            self._drag_anchor = None
+            self._pointer_dragging = False
+            self._was_holding = False
+        elif not self._was_holding:
+            # Empieza un clic/arrastre: el ancla es dónde apuntaba la otra mano.
+            self._was_holding = True
+            self._drag_anchor = self._last_pointer_tip
+            self._pointer_dragging = False
+        if (
+            held is Button.LEFT
+            and actions.drag is not DragMode.NONE
+            and self._last_pointer_tip is not None
+            and self._drag_anchor is not None
+        ):
+            dx = (self._last_pointer_tip[0] - self._drag_anchor[0]) * (
+                pointer_obs.aspect if pointer_obs is not None else 1.0
+            )
+            dy = self._last_pointer_tip[1] - self._drag_anchor[1]
+            if math.hypot(dx, dy) >= actions_settings.drag_threshold:
+                self._pointer_dragging = True
+        dragging = (
+            held is Button.LEFT
+            and actions.drag is not DragMode.NONE
+            and self._pointer_dragging
+            and action_gesture not in (Gesture.RIGHT_CLICK, Gesture.SCROLL, Gesture.PAUSED)
+        )
+
+        if action_gesture is Gesture.DRAG:
+            # El motor de acciones puede marcar arrastre porque su propia mano
+            # se movió; en dos manos solo es arrastre si se mueve el puntero.
+            if dragging:
+                gesture = Gesture.DRAG
+            elif held is Button.LEFT:
+                gesture = Gesture.LEFT_CLICK
+            elif held is Button.RIGHT:
+                gesture = Gesture.RIGHT_CLICK
+            else:
+                gesture = Gesture.NEUTRAL
+        elif action_gesture in (
+            Gesture.LEFT_CLICK,
+            Gesture.RIGHT_CLICK,
+            Gesture.SCROLL,
+        ):
+            gesture = action_gesture
+        elif action_result.hold_action is not None:
+            gesture = (
+                action_gesture
+                if action_gesture in (Gesture.NEUTRAL, Gesture.PAUSED)
+                else Gesture.NEUTRAL
+            )
+        elif pointer_result.gesture is Gesture.MOVE:
+            gesture = Gesture.MOVE
+        elif action_result.hand_present or pointer_result.hand_present:
+            gesture = Gesture.NEUTRAL
+        else:
+            gesture = Gesture.NO_HAND
+
+        if dragging and gesture not in (Gesture.RIGHT_CLICK, Gesture.SCROLL, Gesture.PAUSED):
+            gesture = Gesture.DRAG
+
+        scroll_direction = (
+            action_result.scroll_direction if action_gesture is Gesture.SCROLL else 0
+        )
+        return EngineResult(
+            commands=commands,
+            gesture=gesture,
+            hand_present=pointer_result.hand_present or action_result.hand_present,
+            hold_action=action_result.hold_action,
+            hold_progress=action_result.hold_progress,
+            scroll_direction=scroll_direction,
+            dragging=dragging,
+        )
+
+
+class GestureRouter:
+    """Fachada del motor para el modo de una o dos manos.
+
+    Mantiene un ``GestureEngine`` de una mano y otro de dos manos, y enruta
+    cada fotograma según la configuración. Permite cambiar de modo o de mano
+    del puntero en caliente sin dejar botones pulsados.
+    """
+
+    def __init__(
+        self,
+        settings: GestureSettings | None = None,
+        actions: ActionBindings | None = None,
+        mode: HandMode = HandMode.SINGLE,
+        pointer_hand: HandSide = HandSide.RIGHT,
+    ) -> None:
+        self._mode = mode
+        self._pointer_hand = pointer_hand
+        self._single = GestureEngine(settings, actions, role=HandRole.BOTH)
+        self._dual = TwoHandGestureEngine(settings, actions, pointer_hand)
+        self._pointer_present = False
+        self._action_present = False
+
+    def _active(self) -> GestureEngine | TwoHandGestureEngine:
+        return self._dual if self._mode is HandMode.TWO_HANDS else self._single
+
+    @property
+    def mode(self) -> HandMode:
+        return self._mode
+
+    @property
+    def pointer_hand(self) -> HandSide:
+        return self._pointer_hand
+
+    @property
+    def actions(self) -> ActionBindings:
+        return self._active().actions
+
+    @property
+    def settings(self) -> GestureSettings:
+        return self._active().settings
+
+    @property
+    def paused(self) -> bool:
+        return self._active().paused
+
+    @property
+    def scissor_phase(self) -> str:
+        return self._active().scissor_phase
+
+    @property
+    def pointer_present(self) -> bool:
+        return self._pointer_present
+
+    @property
+    def action_present(self) -> bool:
+        return self._action_present
+
+    def set_settings(self, settings: GestureSettings) -> None:
+        self._single.set_settings(settings)
+        self._dual.set_settings(settings)
+
+    def set_actions(self, actions: ActionBindings) -> None:
+        self._single.set_actions(actions)
+        self._dual.set_actions(actions)
+
+    def set_mode(
+        self,
+        mode: HandMode,
+        pointer_hand: HandSide,
+        now: float,
+    ) -> tuple[PointerCommand, ...]:
+        """Cambia de modo o de mano del puntero liberando botones pulsados."""
+        if mode is self._mode and pointer_hand is self._pointer_hand:
+            return ()
+        was_paused = self.paused
+        old = self._active()
+        commands = old.force_pause(now)
+        self._mode = mode
+        self._pointer_hand = pointer_hand
+        self._dual.set_pointer_hand(pointer_hand)
+        new = self._active()
+        if was_paused:
+            new.force_pause(now)
+        else:
+            new.force_resume(now)
+        # La próxima observación debe readquirir la mano (y suprimir la pinza
+        # si entra cerrada) para no arrastrar estado del modo anterior.
+        new.reset_presence()
+        self._pointer_present = False
+        self._action_present = False
+        return commands
+
+    def force_pause(self, now: float) -> tuple[PointerCommand, ...]:
+        return self._active().force_pause(now)
+
+    def force_resume(self, now: float) -> None:
+        self._active().force_resume(now)
+
+    def release_holds(self, now: float) -> tuple[PointerCommand, ...]:
+        return self._active().release_hold(now)
+
+    def process(self, observations: Sequence[HandObservation], now: float) -> EngineResult:
+        if self._mode is HandMode.SINGLE:
+            primary = select_single_observation(observations)
+            self._pointer_present = primary is not None
+            self._action_present = primary is not None
+            return self._single.process(primary, now)
+        pointer_obs, action_obs = route_observations(
+            observations, self._mode, self._pointer_hand
+        )
+        result = self._dual.process(pointer_obs, action_obs, now)
+        self._pointer_present = self._dual.pointer_present
+        self._action_present = self._dual.action_present
+        return result

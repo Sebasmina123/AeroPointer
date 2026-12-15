@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 
-from aeropointer.core.types import HandObservation, Point
+from aeropointer.core.types import HandObservation, HandSide, Point
 
 ASPECT = 16 / 9
 
@@ -158,6 +158,7 @@ class SyntheticHand:
     cy: float = 0.55
     aspect: float = ASPECT
     scale: float = 1.0
+    handedness: HandSide | None = None
 
     def observation(self) -> HandObservation:
         local = _local_points(self.pose, self.pinch_ratio, self.scissor_ratio, self.bend)
@@ -169,10 +170,18 @@ class SyntheticHand:
             )
             for lx, ly in local
         )
-        return HandObservation(landmarks=landmarks, confidence=0.99, aspect=self.aspect)
+        return HandObservation(
+            landmarks=landmarks,
+            confidence=0.99,
+            aspect=self.aspect,
+            handedness=self.handedness,
+        )
 
     def moved(self, dx: float = 0.0, dy: float = 0.0) -> SyntheticHand:
         return replace(self, cx=self.cx + dx, cy=self.cy + dy)
+
+    def with_handedness(self, side: HandSide) -> SyntheticHand:
+        return replace(self, handedness=side)
 
     def with_pose(self, pose: str) -> SyntheticHand:
         return replace(self, pose=pose, pinch_ratio=None, scissor_ratio=None, bend=0.0)

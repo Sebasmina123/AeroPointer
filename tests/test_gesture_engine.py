@@ -1,12 +1,16 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import pytest
 
 from aeropointer.core.gesture_engine import (
     ActionBindings,
     GestureEngine,
+    GestureRouter,
     GestureSettings,
+    HandRole,
+    TwoHandGestureEngine,
     rebind_actions,
+    route_observations,
 )
 from aeropointer.core.types import (
     Button,
@@ -15,7 +19,9 @@ from aeropointer.core.types import (
     Click,
     DragMode,
     Gesture,
+    HandMode,
     HandObservation,
+    HandSide,
     HoldAction,
     MoveTo,
     Scroll,
@@ -55,7 +61,8 @@ def test_pinch_click_lifecycle_with_debounce_and_hysteresis() -> None:
     assert result.commands == ()  # aún en espera de estabilización
     assert engine.process(obs(pinched), 0.12).commands == ()
     result = engine.process(obs(pinched), 0.15)
-    assert result.commands == (ButtonDown(Button.LEFT),)
+    assert ButtonDown(Button.LEFT) in result.commands
+    assert all(isinstance(c, MoveTo) for c in result.commands if c != ButtonDown(Button.LEFT))
     assert result.gesture is Gesture.LEFT_CLICK
 
     # Mantener pulsado no repite el botón.
@@ -1000,3 +1007,240 @@ def test_index_fold_without_drag_never_presses_button() -> None:
     engine.process(obs(fist), 0.05)
     result = engine.process(obs(fist.moved(dx=0.10)), 0.10)
     assert not any(isinstance(c, (ButtonDown, Click)) for c in result.commands)
+
+
+# ------------------------------------------------------------------ dos manos
+def test_route_observations_single_and_two_hands() -> None:
+    small = SyntheticHand(pose="point", cx=0.30, cy=0.55, handedness=HandSide.LEFT)
+    big = SyntheticHand(pose="point", cx=0.72, cy=0.55, scale=1.4, handedness=HandSide.RIGHT)
+    pair = (obs(small), obs(big))
+
+    # En modo de una mano se elige la mano de mayor tamaño aparente.
+    pointer, action = route_observations(pair, HandMode.SINGLE, HandSide.RIGHT)
+    assert pointer == obs(big)
+    assert action is None
+
+    # En modo dos manos manda la lateralidad elegida.
+    pointer, action = route_observations(pair, HandMode.TWO_HANDS, HandSide.RIGHT)
+    assert pointer == obs(big)
+    assert action == obs(small)
+    pointer, action = route_observations(pair, HandMode.TWO_HANDS, HandSide.LEFT)
+    assert pointer == obs(small)
+    assert action == obs(big)
+
+    # Si el detector no da lateralidad, se usa la posición (imagen espejada).
+    left = SyntheticHand(pose="point", cx=0.25)
+    right = SyntheticHand(pose="point", cx=0.75)
+    pointer, action = route_observations(
+        (obs(left), obs(right)), HandMode.TWO_HANDS, HandSide.RIGHT
+    )
+    assert pointer == obs(right)
+    assert action == obs(left)
+
+
+def test_pointer_role_only_moves_never_clicks_scrolls_or_pauses() -> None:
+    engine = GestureEngine(role=HandRole.POINTER)
+    point = SyntheticHand(pose="point")
+    result = engine.process(obs(point), 0.0)
+    assert result.gesture is Gesture.MOVE
+    assert result.commands == (MoveTo(*point.index_tip),)
+
+    pinched = point.with_pinch(0.1)
+    for t in (0.05, 0.10, 0.15):
+        result = engine.process(obs(pinched), t)
+        assert not any(isinstance(c, (ButtonDown, ButtonUp, Click)) for c in result.commands)
+
+    fist = SyntheticHand(pose="fist")
+    for t in (0.20, 0.60, 0.90):
+        result = engine.process(obs(fist), t)
+        assert result.paused is False
+        assert result.commands == ()
+
+
+def test_two_hand_engine_pointer_moves_and_action_hand_clicks_drags_and_releases() -> None:
+    engine = TwoHandGestureEngine(pointer_hand=HandSide.RIGHT)
+    pointer = SyntheticHand(pose="point", cx=0.70, cy=0.50, handedness=HandSide.RIGHT)
+    action = SyntheticHand(pose="point", cx=0.30, cy=0.60, handedness=HandSide.LEFT)
+
+    first = engine.process(obs(pointer), obs(action), 0.0)
+    assert first.gesture is Gesture.MOVE
+    assert any(isinstance(c, MoveTo) for c in first.commands)
+    assert engine.pointer_present is True and engine.action_present is True
+
+    # La pinza de la mano de acciones pulsa el botón donde apunta la otra mano.
+    pinched = action.with_pinch(0.1)
+    engine.process(obs(pointer), obs(pinched), 0.05)
+    result = engine.process(obs(pointer), obs(pinched), 0.10)
+    assert ButtonDown(Button.LEFT) in result.commands
+    assert all(isinstance(c, MoveTo) for c in result.commands if c != ButtonDown(Button.LEFT))
+    assert result.gesture is Gesture.LEFT_CLICK
+    assert result.dragging is False
+
+    # Mover solo la mano de acciones no mueve el cursor ni inicia el arrastre:
+    # el único MoveTo es el de la mano del puntero, que sigue apuntando.
+    moved_action = pinched.moved(dx=0.15)
+    result = engine.process(obs(pointer), obs(moved_action), 0.15)
+    moves = [c for c in result.commands if isinstance(c, MoveTo)]
+    assert all(c.x == pytest.approx(pointer.index_tip[0]) for c in moves)
+    assert all(c.y == pytest.approx(pointer.index_tip[1]) for c in moves)
+    assert result.dragging is False
+    assert result.gesture is Gesture.LEFT_CLICK
+
+    # Mover la mano del puntero con el botón pulsado sí arrastra.
+    moved_pointer = pointer.moved(dx=0.08)
+    result = engine.process(obs(moved_pointer), obs(pinched), 0.20)
+    assert result.gesture is Gesture.DRAG
+    assert result.dragging is True
+    assert any(isinstance(c, MoveTo) for c in result.commands)
+
+    # Al abrir la pinza se suelta el botón y termina el arrastre.
+    result = engine.process(obs(moved_pointer), obs(action), 0.25)
+    assert ButtonUp(Button.LEFT) in result.commands
+    assert result.dragging is False
+
+
+def test_two_hand_engine_action_hand_loss_releases_button_and_pointer_keeps_moving() -> None:
+    engine = TwoHandGestureEngine()
+    pointer = SyntheticHand(pose="point", cx=0.72, handedness=HandSide.RIGHT)
+    action = SyntheticHand(pose="point", cx=0.28, handedness=HandSide.LEFT)
+    pinched = action.with_pinch(0.1)
+    engine.process(obs(pointer), obs(action), 0.0)
+    engine.process(obs(pointer), obs(pinched), 0.05)
+    result = engine.process(obs(pointer), obs(pinched), 0.10)
+    assert ButtonDown(Button.LEFT) in result.commands
+
+    moved = pointer.moved(dx=0.05)
+    result = engine.process(obs(moved), None, 0.15)
+    assert ButtonUp(Button.LEFT) in result.commands
+    assert result.gesture is Gesture.MOVE
+    assert result.dragging is False
+    assert engine.pointer_present is True and engine.action_present is False
+
+
+def test_two_hand_engine_pointer_loss_releases_button_held_by_action_hand() -> None:
+    engine = TwoHandGestureEngine()
+    pointer = SyntheticHand(pose="point", cx=0.72, handedness=HandSide.RIGHT)
+    action = SyntheticHand(pose="point", cx=0.28, handedness=HandSide.LEFT)
+    pinched = action.with_pinch(0.1)
+    engine.process(obs(pointer), obs(action), 0.0)
+    engine.process(obs(pointer), obs(pinched), 0.05)
+    result = engine.process(obs(pointer), obs(pinched), 0.10)
+    assert ButtonDown(Button.LEFT) in result.commands
+
+    # Si la mano del puntero desaparece con el botón pulsado, se suelta.
+    result = engine.process(None, obs(pinched), 0.15)
+    assert ButtonUp(Button.LEFT) in result.commands
+    assert result.dragging is False
+    assert engine.pointer_present is False and engine.action_present is True
+
+    # La acción sigue cerrada: al volver el puntero no debe repetir el clic.
+    for t in (0.20, 0.26, 0.32):
+        result = engine.process(obs(pointer), obs(pinched), t)
+        assert not any(isinstance(c, ButtonDown) for c in result.commands)
+
+    # Tampoco se emite un ButtonDown si la pinza se completa sin mano del puntero.
+    engine2 = TwoHandGestureEngine()
+    engine2.process(None, obs(action), 0.0)
+    engine2.process(None, obs(pinched), 0.05)
+    result = engine2.process(None, obs(pinched), 0.10)
+    assert not any(isinstance(c, (ButtonDown, ButtonUp)) for c in result.commands)
+    assert engine2.action_present is True
+
+
+def test_two_hand_engine_pause_comes_from_action_hand_and_freezes_pointer() -> None:
+    engine = TwoHandGestureEngine()
+    pointer = SyntheticHand(pose="point", cx=0.72, handedness=HandSide.RIGHT)
+    action = SyntheticHand(pose="point", cx=0.28, handedness=HandSide.LEFT)
+    engine.process(obs(pointer), obs(action), 0.0)
+
+    # Un puño con la mano del puntero no pausa ni hace clic.
+    pointer_fist = SyntheticHand(pose="fist", cx=0.72, handedness=HandSide.RIGHT)
+    result = engine.process(obs(pointer_fist), obs(action), 0.70)
+    assert result.paused is False
+
+    # El puño mantenido con la mano de acciones sí pausa.
+    fist = SyntheticHand(pose="fist", cx=0.28, handedness=HandSide.LEFT)
+    engine.process(obs(pointer), obs(fist), 0.75)
+    engine.process(obs(pointer), obs(fist), 1.05)
+    result = engine.process(obs(pointer.moved(dx=0.08)), obs(fist), 1.40)
+    assert result.paused is True
+    assert result.gesture is Gesture.PAUSED
+    assert result.commands == ()  # el puntero queda congelado durante la pausa
+
+
+def test_two_hand_engine_scroll_uses_action_hand_without_moving_pointer() -> None:
+    engine = TwoHandGestureEngine()
+    pointer = SyntheticHand(pose="point", cx=0.72, handedness=HandSide.RIGHT)
+    action = SyntheticHand(pose="three", cx=0.28, handedness=HandSide.LEFT)
+    engine.process(obs(pointer), obs(action), 0.0)
+    result = engine.process(obs(pointer), obs(action.moved(dy=-0.10)), 0.05)
+    # El scroll se emite, pero ningún MoveTo de la mano de acciones mueve el cursor.
+    assert any(isinstance(c, Scroll) for c in result.commands)
+    assert all(
+        isinstance(c, (Scroll, MoveTo)) for c in result.commands
+    )
+    # Solo el MoveTo de la mano del puntero (si apunta) puede estar presente.
+    for command in result.commands:
+        if isinstance(command, MoveTo):
+            assert command.x == pytest.approx(pointer.index_tip[0])
+    assert result.scroll_direction == 1
+
+
+def test_router_switches_mode_releasing_buttons_and_resetting_presence() -> None:
+    router = GestureRouter(mode=HandMode.TWO_HANDS, pointer_hand=HandSide.RIGHT)
+    left = SyntheticHand(pose="point", cx=0.28, handedness=HandSide.LEFT)
+    right = SyntheticHand(pose="point", cx=0.72, handedness=HandSide.RIGHT)
+    pinched = left.with_pinch(0.1)
+
+    router.process((obs(left), obs(right)), 0.0)
+    router.process((obs(pinched), obs(right)), 0.05)
+    result = router.process((obs(pinched), obs(right)), 0.10)
+    assert ButtonDown(Button.LEFT) in result.commands
+
+    # Cambiar de modo libera el botón pulsado y fuerza a readquirir la mano.
+    commands = router.set_mode(HandMode.SINGLE, HandSide.RIGHT, 0.20)
+    assert commands == (ButtonUp(Button.LEFT),)
+    assert router.mode is HandMode.SINGLE
+    assert router.pointer_hand is HandSide.RIGHT
+    assert router.pointer_present is False and router.action_present is False
+
+    # La mano entra todavía con la pinza cerrada: no debe hacer clic al entrar.
+    result = router.process((obs(pinched),), 0.25)
+    assert not any(isinstance(c, ButtonDown) for c in result.commands)
+    assert result.hand_present is True
+
+
+def test_router_preserves_pause_and_swaps_pointer_hand_in_two_hands() -> None:
+    router = GestureRouter(mode=HandMode.TWO_HANDS, pointer_hand=HandSide.RIGHT)
+    left = SyntheticHand(pose="point", cx=0.28, handedness=HandSide.LEFT)
+    right = SyntheticHand(pose="point", cx=0.72, handedness=HandSide.RIGHT)
+    fist = SyntheticHand(pose="fist", cx=0.28, handedness=HandSide.LEFT)
+
+    router.process((obs(right), obs(left)), 0.0)
+    router.process((obs(right), obs(fist)), 0.10)
+    router.process((obs(right), obs(fist)), 0.40)
+    assert router.process((obs(right), obs(fist)), 0.75).paused is True
+    assert router.paused is True
+
+    # Cambiar de modo estando en pausa mantiene la pausa en el nuevo motor.
+    router.set_mode(HandMode.SINGLE, HandSide.RIGHT, 0.80)
+    assert router.paused is True
+    result = router.process((obs(right),), 0.85)
+    assert result.paused is True
+    assert result.gesture is Gesture.PAUSED
+
+    # Reanudar con palma y cambiar la mano del puntero en dos manos.
+    palm = SyntheticHand(pose="palm", cx=0.72, handedness=HandSide.RIGHT)
+    router.process((obs(palm),), 0.90)
+    assert router.process((obs(palm),), 1.55).paused is False
+    router.set_mode(HandMode.TWO_HANDS, HandSide.LEFT, 1.60)
+    assert router.paused is False
+    assert router.pointer_hand is HandSide.LEFT
+    router.process((obs(left), obs(right)), 1.65)
+    assert router.pointer_present is True and router.action_present is True
+    result = router.process((obs(left.moved(dx=-0.02)), obs(right)), 1.70)
+    assert result.gesture is Gesture.MOVE
+    assert any(
+        isinstance(c, MoveTo) and c.x == pytest.approx(left.moved(dx=-0.02).index_tip[0])
+        for c in result.commands
+    )
