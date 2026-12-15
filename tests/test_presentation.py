@@ -120,7 +120,17 @@ def test_gesture_display_adapts_to_action_bindings() -> None:
     )
     left = gesture_display(snap(gesture=Gesture.LEFT_CLICK, actions=no_drag_actions))
     assert "baja y sube" in left.hint.lower()
-    assert trigger_hint(Trigger.TWO_FINGER_TAP) == "Toque con índice y medio"
+    assert trigger_hint(Trigger.TWO_FINGER_TAP) == "Con ✌️, ciérralos y vuelve a abrirlos"
+
+    scissor_actions = ActionBindings(
+        left_click=Trigger.SCISSOR,
+        right_click=Trigger.TWO_FINGER_TAP,
+        drag=DragMode.NONE,
+    )
+    scissor_left = gesture_display(snap(gesture=Gesture.LEFT_CLICK, actions=scissor_actions))
+    assert "abre y cierra" in scissor_left.hint.lower()
+    scissor_neutral = gesture_display(snap(gesture=Gesture.NEUTRAL, actions=scissor_actions))
+    assert "abre y cierra" in scissor_neutral.hint.lower()
 
 
 def test_gesture_display_hold_progress_and_tone() -> None:

@@ -44,7 +44,7 @@ AeroPointer convierte la webcam en un dispositivo de entrada. Detecta los puntos
 
 - **Puntero fluido y estable**: el cursor se interpola a 120 Hz aunque la cámara vaya a 30 FPS, con suavizado One Euro y un control de **Estabilización** que reduce el temblor en reposo sin volver lento el movimiento.
 - **Zona activa a tu medida y muy pequeña**: elige un área cómoda de hasta un **5 %** por lado y colócala en cualquier parte de la vista (0–100 %). Puedes usar el asistente de cuatro esquinas o el **editor manual** con 8 tiradores, campos X1/X2/Y1/Y2 y vista previa en vivo.
-- **Acciones configurables**: decide qué gesto hace clic izquierdo, clic derecho y cuánto arrastra. La **pinza** sigue siendo la opción por defecto y el **toque vertical** es la alternativa principal para hacer clic sin pinzar.
+- **Acciones configurables**: decide qué gesto hace clic izquierdo, clic derecho y cuánto arrastra. La **pinza** sigue siendo la opción por defecto; si te resulta incómoda, la **tijera (✌️)** y el **toque vertical** son alternativas para hacer clic sin pinzar.
 - **Gestos completos**: mover, clic izquierdo, doble clic, arrastrar, clic derecho, scroll, pausa y reanudación.
 - **Modo simulación por defecto**: al abrir la app tu mouse **no** se mueve hasta que lo actives expresamente.
 - **HUD flotante**: vista previa y gesto actual siempre encima, incluso con otra aplicación a pantalla completa.
@@ -62,9 +62,10 @@ La tabla muestra la configuración **por defecto**. En la tarjeta **Acciones** d
 | 🤏 **Pinza** | Junta la punta del pulgar y del índice y mantenla ~0,05 s. | Clic izquierdo. |
 | 🤏🤏 **Doble pinza** | Haz dos pinzas seguidas. | Doble clic. |
 | 🤏➡️ **Pinza + mover** | Mantén la pinza y desplaza la mano más de lo que permite un temblor. | Arrastrar y soltar. |
-| 👆 **Toque vertical** | Desde apuntar, baja el índice y súbelo rápido (unos 5,5 % de la vista) sin cambiar de sitio. | Alternativa principal: clic en el punto anterior sin desplazar el cursor. |
+| ✂️ **Tijera** | Levanta índice y medio como ✌️, sepáralos y junta las puntas como unas tijeras; para otro clic vuelve a separarlos. | Alternativa recomendada: clic izquierdo sin mover el cursor. |
+| 👆 **Toque vertical** | Desde apuntar, baja el índice y súbelo (~4 % de la altura de la vista) sin cambiar de sitio. | Alternativa: clic en el punto anterior sin desplazar el cursor. |
 | ☝️ **Toque de índice** | Desde apuntar, pliega el índice y vuelve a extenderlo rápido. | Alternativa: clic en el punto anterior. |
-| ✌️ **Toque con dos dedos** | Levanta índice y medio, ciérralos un instante y vuelve a levantarlos. | Clic derecho. |
+| ✌️ **Toque con dos dedos** | Levanta índice y medio (✌️), ciérralos un instante como un puño suave y vuelve a abrirlos. | Clic derecho. |
 | 🖐️ **Tres dedos** | Levanta índice, medio y anillo y sube o baja la mano. | Scroll arriba / abajo. |
 | ✊ **Puño mantenido** | Cierra el puño y mantenlo ~0,6 s. | Pausa los gestos. |
 | 🖐️ **Palma mantenida** | Abre la palma y mantenla ~0,6 s. | Reanuda los gestos. |
@@ -73,22 +74,24 @@ La tabla muestra la configuración **por defecto**. En la tarjeta **Acciones** d
 
 En la tarjeta **Acciones** puedes elegir:
 
-- **Clic izquierdo**: Pinza (por defecto), Toque vertical, Toque de índice o Toque de dos dedos.
-- **Clic derecho**: Toque de dos dedos (por defecto), Pinza, Toque vertical o Toque de índice.
+- **Clic izquierdo**: Pinza (por defecto), Tijera (✌️), Toque vertical, Toque de índice o Toque de dos dedos.
+- **Clic derecho**: Toque de dos dedos (por defecto), Pinza, Tijera (✌️), Toque vertical o Toque de índice.
 - **Arrastrar**: Pinza (por defecto), Índice plegado (pliega el índice, mueve la mano y extiéndelo para soltar) o Ninguno.
 
 Reglas que aplica la app automáticamente:
 
 - El clic izquierdo y el derecho **no pueden compartir disparador**. Si eliges uno que ya estaba asignado al otro, se intercambian.
 - Si el clic izquierdo es **Pinza**, arrastrar usa la pinza automáticamente.
-- Si el clic izquierdo es un toque, puedes elegir arrastrar con **Índice plegado** o **Ninguno** (no con pinza).
+- Si el clic izquierdo **no es Pinza** (un toque o la tijera), puedes elegir arrastrar con **Índice plegado** o **Ninguno** (no con pinza).
 - La guía de gestos, la tira de estado y el HUD se adaptan al esquema que elijas.
 
 Detalles que conviene conocer:
 
 - **Histéresis y antirrebote** en la pinza: hace falta acercar los dedos por debajo de un umbral y separarlos por encima de otro más alto, durante un tiempo mínimo. Un roce no dispara clics.
 - **Pinza al aparecer la mano**: si la mano entra en cuadro con la pinza ya cerrada, AeroPointer espera a que la abras para evitar clics accidentales.
-- **Toque vertical**: al bajar el índice se congela el cursor para que el amago no lo desplace; si el dedo vuelve rápido al punto de partida, se hace clic exactamente ahí. Un descenso amplio o lento se interpreta como movimiento normal y el cursor se reanuda. Dos toques seguidos equivalen a doble clic.
+- **Tijera (✌️)**: mantén índice y medio extendidos y junta solo las puntas, como si cerraras unas tijeras; no hace falta doblar los dedos ni cerrar el puño. El clic se hace donde esté el cursor en ese momento. Tienes que mostrar los dedos separados antes de juntarlos, así que entrar en cuadro con la tijera ya cerrada no dispara nada. Mantener las puntas juntas no repite clics y dos cierres seguidos hacen doble clic. Si la tijera coincide con el toque de dos dedos, tras un clic de tijera se ignora un posible toque accidental durante un instante.
+- **Toque vertical**: al bajar el índice (~4 % de la altura) se congela el cursor para que el amago no lo desplace; si el dedo vuelve cerca del punto de partida (hasta ~2,6 % de margen) en menos de ~0,9 s, se hace clic exactamente ahí. Si el dedo sigue bajando demasiado o se queda abajo sin empezar a volver durante ~0,35 s, se interpreta como movimiento normal y el cursor se reanuda pronto. Dos toques seguidos equivalen a doble clic.
+- **Toque de dos dedos**: levanta índice y medio (✌️), ciérralos un instante y vuelve a abrirlos. El cierre puede durar entre ~0,03 y 0,4 s, con hasta ~1 s en total, para que funcione también con cámaras lentas (~10 FPS). Si mantienes el puño ~0,6 s se pausa en lugar de hacer clic.
 - **Toque de índice**: al plegar el índice se guarda el punto al que apuntabas; al extenderlo rápido se hace clic en ese punto. Mantenerlo plegado ~0,6 s sigue siendo la pausa con puño, pero durante la ventana de toque no se muestra la barra de pausa para evitar parpadeos. No dispara clic al entrar en cuadro ni al reanudar.
 - **Arrastrar con índice plegado**: con el índice recogido, mover la mano más de lo que permite un temblor pulsa y arrastra; al extender el índice se suelta. Si se pierde la mano, se pausa o se cambia de acciones, el botón se libera.
 - **Scroll proporcional**: la velocidad depende de cuánto muevas la mano con tres dedos.
@@ -148,7 +151,7 @@ aeropointer
 2. **Colócate frente a la cámara**: con buena luz frontal y la mano a unos 40–80 cm. Verás tu mano en la vista previa con el esqueleto dibujado.
 3. **Prueba en simulación**: el indicador superior dirá «Simulación». La vista previa muestra el puntero virtual y la zona activa; el mouse real no se mueve.
 4. **Ajusta tu zona** (opcional pero muy recomendado): pulsa **Calibrar zona** y sigue las cuatro esquinas que propone el asistente, o pulsa **Editar zona** para colocar y redimensionar la zona manualmente con 8 tiradores, arrastrando toda la zona o escribiendo X1/X2/Y1/Y2 en %. Puedes hacerla tan pequeña como un 5 % por lado y situarla en cualquier parte de la vista (0–100 %). Cuanto más cómoda sea, menos tendrás que estirar el brazo.
-5. **Elige tus acciones** (opcional): en la tarjeta **Acciones** decide qué gesto hace clic izquierdo, clic derecho y cómo se arrastra. Por defecto todo funciona con pinza; si prefieres no pinzar, prueba **Toque vertical** como clic izquierdo.
+5. **Elige tus acciones** (opcional): en la tarjeta **Acciones** decide qué gesto hace clic izquierdo, clic derecho y cómo se arrastra. Por defecto todo funciona con pinza; si prefieres no pinzar, prueba **Tijera (✌️)** o **Toque vertical** como clic izquierdo.
 6. **Activa el control real**: pulsa el interruptor **Control real del mouse** y confirma el aviso. El indicador pasará a «En vivo».
 7. **Para pausar**: cierra el puño 0,6 s, pulsa **Pausar** o usa `Ctrl + Alt + Espacio`. Para volver, abre la palma 0,6 s, pulsa **Reanudar** o repite el atajo.
 8. **Ajusta la sensación**: **Estabilización** reduce el temblor en reposo, **Suavizado** regula la reacción del filtro y **Velocidad de scroll** la rueda. Se aplican al instante y se guardan solos.
@@ -159,7 +162,8 @@ aeropointer
 
 - Mantén la mano **dentro de la zona activa** y con la palma orientada hacia la cámara.
 - Para hacer pinza, junta las yemas del pulgar y del índice; no hace falta apretar.
-- Para el **toque vertical**, haz un amago corto hacia abajo y vuelve rápido; no hace falta bajar mucho ni mover toda la mano.
+- Para la **tijera**, mantén índice y medio extendidos y junta solo las puntas; sepáralos de nuevo antes del siguiente clic. No hace falta cerrar el puño.
+- Para el **toque vertical**, haz un amago corto hacia abajo y vuelve al punto de partida; no hace falta bajar mucho ni mover toda la mano.
 - Haz los movimientos de scroll con tres dedos claramente separados del pulgar y del meñique.
 - Si el cursor tiembla, sube **Estabilización** y luego **Suavizado**; si lo notas lento, bájalos. Si la zona activa es muy pequeña, el temblor se amplifica: compensa con más estabilización.
 
@@ -227,7 +231,8 @@ En [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) tienes el detalle de cada mód
 | El mouse no se mueve | Revisa que el indicador diga «En vivo» y no «Simulación» ni «En pausa». Si perdiste la mano de vista, vuelve a colocarla en cuadro. |
 | El cursor tiembla o va lento | Sube **Estabilización** y luego **Suavizado** si tiembla; bájalos si lo notas lento. Si la zona activa es muy pequeña, agrándala o sube la estabilización. |
 | La cámara va lenta y aparece un aviso de FPS | Cierra otras apps que usen la webcam o el procesador, mejora la iluminación o reinicia la cámara. Con menos de ~15 FPS el puntero puede ir a tirones. |
-| El toque vertical no hace clic | Baja y sube el índice de forma breve sin bajar más de ~20 % de la vista ni tardar más de medio segundo; si el gesto se alarga se interpreta como movimiento. |
+| El toque vertical no hace clic | Baja y sube el índice de forma breve sin bajar más de ~16 % de la altura ni tardar más de ~0,9 s; si el gesto se alarga o el dedo se queda abajo se interpreta como movimiento. |
+| La tijera no hace clic | Mantén índice y medio extendidos y separados antes de juntar las puntas; si entras en cuadro con ellos ya juntos, sepáralos una vez. No cierres el puño ni dobles los dedos. |
 | Los gestos no se detectan bien | Busca luz frontal, evita fondos con mucho movimiento y mantén la mano completa dentro del encuadre. |
 | El atajo `Ctrl + Alt + Espacio` no responde | Alguna aplicación puede estar capturándolo. Usa el botón **Pausar** del panel; el botón de emergencia de la interfaz siempre está disponible. |
 | La app no arranca y no sé por qué | Mira `%LOCALAPPDATA%\AeroPointer\logs\aeropointer.log` o lanza `uv run aeropointer run --verbose`. |
@@ -254,7 +259,7 @@ uv run mypy                          # tipado estricto
 - [ ] Clic por permanencia (*dwell click*) como alternativa a la pinza.
 - [x] Calibración guiada de la zona activa.
 - [x] Editor manual de zona activa (mínimo 5 %, colocable en cualquier parte) y estabilización ajustable.
-- [x] Acciones configurables con toque vertical y toque de índice como alternativas a la pinza.
+- [x] Acciones configurables con tijera, toque vertical y toque de índice como alternativas a la pinza.
 - [x] HUD flotante, bandeja del sistema y atajo global de emergencia.
 - [ ] Instalador de Windows (MSI/Inno Setup) con acceso directo y arranque automático opcional.
 - [ ] Selector de cámara y resolución desde la interfaz.

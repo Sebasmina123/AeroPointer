@@ -218,11 +218,25 @@ def test_slow_two_finger_tap_does_not_click() -> None:
     engine.process(obs(two), 0.0)
     engine.process(obs(two), 0.10)
     engine.process(obs(fist), 0.15)
-    # El cierre dura más que right_tap_down_max_ms (280 ms).
-    engine.process(obs(fist), 0.50)
-    for t in (0.55, 0.60, 0.65):
+    # El cierre dura más que right_tap_down_max_ms (400 ms).
+    engine.process(obs(fist), 0.58)
+    for t in (0.60, 0.65, 0.70):
         result = engine.process(obs(two), t)
         assert not any(isinstance(c, Click) for c in result.commands)
+
+
+def test_two_finger_tap_tolerates_slow_cameras() -> None:
+    # A ~10 FPS un cierre de tres fotogramas dura ~300 ms y debe funcionar.
+    engine = GestureEngine()
+    two = SyntheticHand(pose="two")
+    fist = SyntheticHand(pose="fist")
+    engine.process(obs(two), 0.0)
+    engine.process(obs(two), 0.10)
+    for t in (0.20, 0.30, 0.40):
+        assert engine.process(obs(fist), t).commands == ()
+    result = engine.process(obs(two), 0.50)
+    assert result.commands == (Click(Button.RIGHT),)
+    assert result.gesture is Gesture.RIGHT_CLICK
 
 
 def test_three_fingers_scroll_in_both_directions() -> None:
@@ -601,6 +615,163 @@ def test_vertical_tap_can_be_bound_to_right_click() -> None:
     result = engine.process(obs(point), 0.16)
     assert result.commands == (MoveTo(*point.index_tip), Click(Button.RIGHT))
     assert result.gesture is Gesture.RIGHT_CLICK
+
+
+def test_vertical_tap_accepts_a_pause_at_the_bottom() -> None:
+    engine = GestureEngine(actions=_vertical_bindings())
+    point = SyntheticHand(pose="point")
+    down = point.moved(dy=0.06)
+    engine.process(obs(point), 0.0)
+    engine.process(obs(point), 0.05)
+    engine.process(obs(down), 0.10)
+    # El dedo se queda abajo un instante antes de volver: sigue siendo un toque.
+    assert engine.process(obs(down), 0.25).commands == ()
+    assert engine.process(obs(down), 0.35).commands == ()
+    result = engine.process(obs(point), 0.42)
+    assert result.commands == (MoveTo(*point.index_tip), Click(Button.LEFT))
+    assert result.gesture is Gesture.LEFT_CLICK
+
+
+def test_sustained_downward_movement_resumes_pointer_quickly() -> None:
+    engine = GestureEngine(actions=_vertical_bindings())
+    point = SyntheticHand(pose="point")
+    engine.process(obs(point), 0.0)
+    engine.process(obs(point), 0.05)
+
+    frozen_at: float | None = None
+    resumed_at: float | None = None
+    for i in range(1, 40):
+        t = 0.05 + i * 0.025
+        hand = point.moved(dy=i * 0.01)
+        result = engine.process(obs(hand), t)
+        assert not any(isinstance(c, Click) for c in result.commands)
+        moved = any(isinstance(c, MoveTo) for c in result.commands)
+        if frozen_at is None and not moved and i >= 4:
+            frozen_at = t
+        if frozen_at is not None and resumed_at is None and moved:
+            resumed_at = t
+    assert frozen_at is not None
+    assert resumed_at is not None
+    assert resumed_at - frozen_at <= 0.4
+
+
+# ------------------------------------------------------------------ tijera
+def _scissor_bindings() -> ActionBindings:
+    return ActionBindings(
+        left_click=Trigger.SCISSOR,
+        right_click=Trigger.TWO_FINGER_TAP,
+        drag=DragMode.NONE,
+    )
+
+
+def test_scissor_click_lifecycle_debounce_and_double_click() -> None:
+    engine = GestureEngine(actions=_scissor_bindings())
+    open_hand = SyntheticHand(pose="two", scissor_ratio=0.32)
+    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.10)
+
+    engine.process(obs(open_hand), 0.00)
+    assert engine.process(obs(open_hand), 0.05).commands == ()
+    # Al juntar las puntas empieza el antirrebote.
+    assert engine.process(obs(closed_hand), 0.10).commands == ()
+    assert engine.process(obs(closed_hand), 0.12).commands == ()  # 20 ms < 35 ms
+    result = engine.process(obs(closed_hand), 0.15)  # 50 ms >= 35 ms
+    assert result.commands == (Click(Button.LEFT),)
+    assert result.gesture is Gesture.LEFT_CLICK
+
+    # Mantener la tijera cerrada no repite clics.
+    for t in (0.20, 0.30, 0.40):
+        assert engine.process(obs(closed_hand), t).commands == ()
+
+    # Hay que abrir y volver a cerrar para otro clic (doble clic natural).
+    engine.process(obs(open_hand), 0.50)
+    engine.process(obs(open_hand), 0.55)
+    engine.process(obs(closed_hand), 0.60)
+    result = engine.process(obs(closed_hand), 0.65)
+    assert result.commands == (Click(Button.LEFT),)
+    assert result.gesture is Gesture.LEFT_CLICK
+
+
+def test_scissor_brief_touch_is_ignored_as_noise() -> None:
+    engine = GestureEngine(actions=_scissor_bindings())
+    open_hand = SyntheticHand(pose="two", scissor_ratio=0.32)
+    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.10)
+    engine.process(obs(open_hand), 0.0)
+    engine.process(obs(closed_hand), 0.10)
+    # Se vuelve a abrir antes del antirrebote: no hay clic.
+    assert not any(
+        isinstance(c, Click) for c in engine.process(obs(open_hand), 0.12).commands
+    )
+    # Un cierre estable posterior sí hace clic.
+    engine.process(obs(closed_hand), 0.25)
+    result = engine.process(obs(closed_hand), 0.30)
+    assert result.commands == (Click(Button.LEFT),)
+
+
+def test_scissor_requires_an_open_pose_on_entry() -> None:
+    engine = GestureEngine(actions=_scissor_bindings())
+    open_hand = SyntheticHand(pose="two", scissor_ratio=0.32)
+    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.10)
+    # Entrar en cuadro con la tijera ya cerrada nunca hace clic.
+    for i in range(12):
+        result = engine.process(obs(closed_hand), i * 0.05)
+        assert not any(isinstance(c, Click) for c in result.commands)
+    # Tras abrirla y volver a cerrarla, funciona.
+    engine.process(obs(open_hand), 0.65)
+    engine.process(obs(closed_hand), 0.70)
+    result = engine.process(obs(closed_hand), 0.75)
+    assert result.commands == (Click(Button.LEFT),)
+
+
+def test_scissor_ignored_when_not_bound() -> None:
+    engine = GestureEngine()
+    open_hand = SyntheticHand(pose="two", scissor_ratio=0.32)
+    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.10)
+    engine.process(obs(open_hand), 0.0)
+    engine.process(obs(closed_hand), 0.05)
+    for t in (0.10, 0.15, 0.20):
+        result = engine.process(obs(closed_hand), t)
+        assert not any(isinstance(c, Click) for c in result.commands)
+
+
+def test_scissor_can_be_bound_to_right_click() -> None:
+    actions = ActionBindings(
+        left_click=Trigger.PINCH,
+        right_click=Trigger.SCISSOR,
+        drag=DragMode.PINCH,
+    )
+    engine = GestureEngine(actions=actions)
+    open_hand = SyntheticHand(pose="two", scissor_ratio=0.32)
+    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.10)
+    engine.process(obs(open_hand), 0.0)
+    engine.process(obs(closed_hand), 0.05)
+    result = engine.process(obs(closed_hand), 0.10)
+    assert result.commands == (Click(Button.RIGHT),)
+    assert result.gesture is Gesture.RIGHT_CLICK
+
+
+def test_scissor_click_suppresses_accidental_two_finger_tap() -> None:
+    engine = GestureEngine(actions=_scissor_bindings())
+    open_hand = SyntheticHand(pose="two", scissor_ratio=0.32)
+    closed_hand = SyntheticHand(pose="two", scissor_ratio=0.10)
+    fist = SyntheticHand(pose="fist")
+
+    engine.process(obs(open_hand), 0.00)
+    engine.process(obs(closed_hand), 0.10)
+    result = engine.process(obs(closed_hand), 0.15)
+    assert result.commands == (Click(Button.LEFT),)
+
+    # Relajar los dedos a puño y volver a ✌️ justo después no debe hacer clic derecho.
+    engine.process(obs(fist), 0.18)
+    assert not any(
+        isinstance(c, Click) for c in engine.process(obs(open_hand), 0.22).commands
+    )
+
+    # Pasado el enfriamiento, un toque de dos dedos deliberado sí funciona.
+    engine.process(obs(open_hand), 0.40)
+    engine.process(obs(open_hand), 0.46)
+    engine.process(obs(fist), 0.52)
+    result = engine.process(obs(open_hand), 0.58)
+    assert result.commands == (Click(Button.RIGHT),)
 
 
 # ---------------------------------------------------------- toque de índice

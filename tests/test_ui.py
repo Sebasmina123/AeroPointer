@@ -329,6 +329,19 @@ def test_main_window_actions_combos_update_config_and_guide(
     bridge = RuntimeBridge()
     window = MainWindow(controller, bridge, config)
     try:
+        # La tijera es una opción de clic izquierdo y actualiza la guía.
+        window.left_action_combo.setCurrentIndex(
+            window.left_action_combo.findData(Trigger.SCISSOR.value)
+        )
+        qapp.processEvents()
+        actions = controller.config.actions
+        assert actions.left_click is Trigger.SCISSOR
+        assert actions.right_click is Trigger.TWO_FINGER_TAP
+        assert window.drag_action_combo.isEnabled() is True
+        assert window.drag_action_combo.currentData() == DragMode.INDEX_HOLD.value
+        assert "abre y cierra" in window._guide_rows[1].hint_label.text().lower()
+        assert "doble cierre" in window._guide_rows[1].hint_label.text().lower()
+
         # Cambiar el clic izquierdo a toque vertical habilita el arrastre con
         # índice plegado o ninguno (sin opción de pinza).
         window.left_action_combo.setCurrentIndex(

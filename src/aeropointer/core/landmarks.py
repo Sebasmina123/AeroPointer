@@ -40,6 +40,7 @@ class HandFeatures:
     ring_extended: bool
     pinky_extended: bool
     pinch_ratio: float
+    scissor_ratio: float
     palm_size: float
     index_tip_x: float
     index_tip_y: float
@@ -140,6 +141,14 @@ class HandGeometry:
         """Distancia pulgar-índice normalizada por el tamaño de la palma."""
         return self.distance(THUMB_TIP, INDEX_TIP) / self.palm_size
 
+    def scissor_ratio(self) -> float:
+        """Distancia índice-medio normalizada por el tamaño de la palma.
+
+        Pequeña cuando ambos dedos están juntos (tijera cerrada) y grande
+        cuando están separados en V (tijera abierta).
+        """
+        return self.distance(INDEX_TIP, MIDDLE_TIP) / self.palm_size
+
     def hand_span(self) -> float:
         """Distancia máxima entre puntos de la mano (para elegir la mano más cercana)."""
         xs = [p[0] for p in self._xy]
@@ -155,6 +164,7 @@ class HandGeometry:
             ring_extended=self.finger_extended("ring"),
             pinky_extended=self.finger_extended("pinky"),
             pinch_ratio=self.pinch_ratio(),
+            scissor_ratio=self.scissor_ratio(),
             palm_size=self.palm_size,
             index_tip_x=index_tip.x,
             index_tip_y=index_tip.y,

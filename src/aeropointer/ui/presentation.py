@@ -12,9 +12,10 @@ SMALL_REGION_SPAN = 0.12
 
 TRIGGER_HINTS: dict[Trigger, str] = {
     Trigger.PINCH: "Pinza pulgar–índice",
-    Trigger.VERTICAL_TAP: "Baja y sube el índice rápido",
+    Trigger.SCISSOR: "Con ✌️, abre y cierra índice y medio",
+    Trigger.VERTICAL_TAP: "Baja y sube el índice en el sitio",
     Trigger.INDEX_TAP: "Pliega y extiende el índice rápido",
-    Trigger.TWO_FINGER_TAP: "Toque con índice y medio",
+    Trigger.TWO_FINGER_TAP: "Con ✌️, ciérralos y vuelve a abrirlos",
 }
 
 
@@ -130,9 +131,10 @@ def gesture_display(snapshot: RuntimeSnapshot) -> DisplayInfo:
         )
     neutral_hint = {
         Trigger.PINCH: "Levanta solo el índice para mover · pinza para clic izquierdo.",
+        Trigger.SCISSOR: "Levanta solo el índice para mover · ✌️ abre y cierra para clic izquierdo.",
         Trigger.VERTICAL_TAP: "Levanta el índice para mover · baja y súbelo para clic izquierdo.",
         Trigger.INDEX_TAP: "Levanta el índice para mover · pliégalo y extiéndelo para clic izquierdo.",
-        Trigger.TWO_FINGER_TAP: "Levanta solo el índice para mover · ✌ toca para clic izquierdo.",
+        Trigger.TWO_FINGER_TAP: "Levanta solo el índice para mover · ✌️ toca para clic izquierdo.",
     }.get(actions.left_click, "Levanta solo el índice para mover.")
     return DisplayInfo("En espera", neutral_hint)
 

@@ -4,9 +4,9 @@ Es código puro: no conoce la cámara, MediaPipe, Qt ni Windows. Recibe una
 ``HandObservation`` (o ``None``) con una marca de tiempo monótona y devuelve
 comandos de puntero. Así se puede probar con secuencias sintéticas de gestos.
 
-Los gestos que disparan clics (pinza, toque vertical, toque de índice y toque
-de dos dedos) están desacoplados de las acciones (clic izquierdo, clic derecho
-y arrastrar) mediante :class:`ActionBindings`.
+Los gestos que disparan clics (pinza, tijera, toque vertical, toque de índice
+y toque de dos dedos) están desacoplados de las acciones (clic izquierdo, clic
+derecho y arrastrar) mediante :class:`ActionBindings`.
 """
 
 from __future__ import annotations
@@ -47,20 +47,30 @@ class GestureSettings:
     # Arrastre: movimiento mínimo (en alturas de fotograma) para empezar a arrastrar.
     drag_threshold: float = 0.018
 
-    # Toque con dos dedos (por defecto, clic derecho).
-    right_tap_up_min_ms: int = 50
+    # Toque con dos dedos (por defecto, clic derecho). Los márgenes son
+    # amplios para que el gesto funcione también con cámaras de ~10 FPS.
+    right_tap_up_min_ms: int = 40
     right_tap_down_min_ms: int = 28
-    right_tap_down_max_ms: int = 280
-    right_tap_total_max_ms: int = 750
+    right_tap_down_max_ms: int = 400
+    right_tap_total_max_ms: int = 1000
     right_tap_cooldown_ms: int = 220
 
+    # Tijera: índice y medio extendidos se cierran y se abren como tijeras.
+    # Distancia entre puntas normalizada por el tamaño de la palma.
+    scissor_close_ratio: float = 0.16
+    scissor_open_ratio: float = 0.28
+    scissor_debounce_ms: int = 35
+
     # Toque vertical: desde la pose de apuntar, el índice baja y vuelve a subir.
-    # Las distancias se miden en alturas de fotograma.
-    vertical_tap_distance: float = 0.055
-    vertical_tap_max_distance: float = 0.24
-    vertical_tap_max_ms: int = 550
-    vertical_tap_return_margin: float = 0.018
-    vertical_tap_cooldown_ms: int = 180
+    # Las distancias se miden en alturas de fotograma. Un margen y un tiempo
+    # generosos hacen que el gesto responda sin exigir precisión milimétrica.
+    vertical_tap_distance: float = 0.04
+    vertical_tap_max_distance: float = 0.16
+    vertical_tap_max_ms: int = 900
+    vertical_tap_return_margin: float = 0.026
+    vertical_tap_decision_ms: int = 350
+    vertical_tap_reversal: float = 0.006
+    vertical_tap_cooldown_ms: int = 160
 
     # Toque de índice: desde la pose de apuntar, se pliega y se extiende rápido.
     index_tap_down_min_ms: int = 28
@@ -78,9 +88,15 @@ class GestureSettings:
         """Devuelve una copia con todos los valores dentro de rangos seguros."""
         enter = clamp(self.pinch_enter, 0.05, 0.60)
         exit_ = clamp(self.pinch_exit, enter + 0.03, 0.95)
-        vertical_distance = clamp(self.vertical_tap_distance, 0.02, 0.20)
+        vertical_distance = clamp(self.vertical_tap_distance, 0.015, 0.20)
         vertical_max = clamp(self.vertical_tap_max_distance, vertical_distance + 0.03, 0.50)
-        vertical_margin = clamp(self.vertical_tap_return_margin, 0.005, vertical_distance * 0.6)
+        vertical_margin = clamp(self.vertical_tap_return_margin, 0.005, vertical_distance * 0.75)
+        vertical_reversal = clamp(self.vertical_tap_reversal, 0.002, vertical_distance * 0.5)
+        vertical_decision = int(
+            clamp(self.vertical_tap_decision_ms, 100, int(clamp(self.vertical_tap_max_ms, 150, 2500)))
+        )
+        scissor_close = clamp(self.scissor_close_ratio, 0.04, 0.40)
+        scissor_open = clamp(self.scissor_open_ratio, scissor_close + 0.06, 0.80)
         index_min = int(clamp(self.index_tap_down_min_ms, 10, 250))
         index_max = int(clamp(self.index_tap_down_max_ms, index_min + 20, 900))
         return replace(
@@ -95,10 +111,15 @@ class GestureSettings:
             right_tap_down_max_ms=int(clamp(self.right_tap_down_max_ms, 80, 800)),
             right_tap_total_max_ms=int(clamp(self.right_tap_total_max_ms, 200, 1500)),
             right_tap_cooldown_ms=int(clamp(self.right_tap_cooldown_ms, 0, 1000)),
+            scissor_close_ratio=scissor_close,
+            scissor_open_ratio=scissor_open,
+            scissor_debounce_ms=int(clamp(self.scissor_debounce_ms, 10, 200)),
             vertical_tap_distance=vertical_distance,
             vertical_tap_max_distance=vertical_max,
-            vertical_tap_max_ms=int(clamp(self.vertical_tap_max_ms, 150, 1500)),
+            vertical_tap_max_ms=int(clamp(self.vertical_tap_max_ms, 150, 2500)),
             vertical_tap_return_margin=vertical_margin,
+            vertical_tap_decision_ms=vertical_decision,
+            vertical_tap_reversal=vertical_reversal,
             vertical_tap_cooldown_ms=int(clamp(self.vertical_tap_cooldown_ms, 0, 1000)),
             index_tap_down_min_ms=index_min,
             index_tap_down_max_ms=index_max,
@@ -182,6 +203,13 @@ class _FoldPhase(Enum):
     DOWN = "down"
 
 
+class _ScissorPhase(Enum):
+    IDLE = "idle"
+    OPEN = "open"
+    CLOSING = "closing"
+    WAIT_OPEN = "wait_open"
+
+
 class _VerticalPhase(Enum):
     IDLE = "idle"
     ARMED = "armed"
@@ -235,6 +263,11 @@ class GestureEngine:
         self._vertical_ready_at = 0.0
         self._vertical_last_y = 0.0
         self._vertical_still_since = 0.0
+        self._vertical_low_y = 0.0
+        self._vertical_reversing = False
+
+        self._scissor_phase = _ScissorPhase.IDLE
+        self._scissor_t = 0.0
 
     # ------------------------------------------------------------------ estado
     @property
@@ -336,6 +369,10 @@ class GestureEngine:
         self._vertical_phase = _VerticalPhase.IDLE
         self._vertical_start = 0.0
         self._vertical_still_since = 0.0
+        self._vertical_low_y = 0.0
+        self._vertical_reversing = False
+        self._scissor_phase = _ScissorPhase.IDLE
+        self._scissor_t = 0.0
 
     # --------------------------------------------------------------- fotograma
     def process(self, obs: HandObservation | None, now: float) -> EngineResult:
@@ -368,6 +405,10 @@ class GestureEngine:
         two_finger_result = self._process_two_finger_tap(f, now)
         if two_finger_result is not None:
             return two_finger_result
+
+        scissor_result = self._process_scissor(f, now)
+        if scissor_result is not None:
+            return scissor_result
 
         scroll_result = self._process_scroll(f, now)
         if scroll_result is not None:
@@ -793,6 +834,63 @@ class GestureEngine:
             self._tap_phase = _TapPhase.IDLE
         return None
 
+    # ------------------------------------------------------------------ tijera
+    def _process_scissor(self, f: HandFeatures, now: float) -> EngineResult | None:
+        """Detecta el gesto de tijera: ✌️ que se cierra y se vuelve a abrir.
+
+        Solo actúa con índice y medio extendidos. Primero hay que mostrar los
+        dedos separados (tijera abierta); al juntar las puntas y mantenerlas
+        cerradas el tiempo de antirrebote se emite el clic. Para otro clic hay
+        que separarlas de nuevo, así que mantener los dedos juntos no repite
+        clics y dos cierres seguidos producen un doble clic natural.
+        """
+        action = self._click_action(Trigger.SCISSOR)
+        if action is None:
+            self._scissor_phase = _ScissorPhase.IDLE
+            return None
+        if not f.is_two_fingers:
+            self._scissor_phase = _ScissorPhase.IDLE
+            return None
+
+        s = self._settings
+        gap = f.scissor_ratio
+        phase = self._scissor_phase
+
+        if phase is _ScissorPhase.IDLE:
+            if gap >= s.scissor_open_ratio:
+                self._scissor_phase = _ScissorPhase.OPEN
+            return None
+
+        if phase is _ScissorPhase.WAIT_OPEN:
+            if gap >= s.scissor_open_ratio:
+                self._scissor_phase = _ScissorPhase.OPEN
+            return None
+
+        if phase is _ScissorPhase.OPEN:
+            if gap <= s.scissor_close_ratio:
+                self._scissor_phase = _ScissorPhase.CLOSING
+                self._scissor_t = now
+            return None
+
+        # _ScissorPhase.CLOSING: las puntas deben seguir juntas el antirrebote.
+        if gap > s.scissor_close_ratio:
+            self._scissor_phase = _ScissorPhase.OPEN
+            return None
+        if now - self._scissor_t >= s.scissor_debounce_ms / 1000.0:
+            self._scissor_phase = _ScissorPhase.WAIT_OPEN
+            if self._click_action(Trigger.TWO_FINGER_TAP) is not None:
+                # La tijera también usa ✌️: si el usuario relaja los dedos hacia
+                # un puño justo después, no debe dispararse un clic derecho.
+                self._tap_phase = _TapPhase.COOLDOWN
+                self._tap_t = now
+            button, gesture = action
+            return EngineResult(
+                commands=(Click(button),),
+                gesture=gesture,
+                hand_present=True,
+            )
+        return None
+
     # ------------------------------------------------------------------- scroll
     def _process_scroll(self, f: HandFeatures, now: float) -> EngineResult | None:
         if not f.is_three_fingers:
@@ -882,6 +980,8 @@ class GestureEngine:
             if now >= self._vertical_ready_at:
                 self._vertical_phase = _VerticalPhase.DOWN
                 self._vertical_start = now
+                self._vertical_low_y = y
+                self._vertical_reversing = False
                 return EngineResult(gesture=Gesture.MOVE, hand_present=True)
             return None
 
@@ -889,12 +989,15 @@ class GestureEngine:
         ax, ay = self._vertical_anchor
         elapsed = now - self._vertical_start
         dip = y - ay
-        if dip > s.vertical_tap_max_distance or elapsed > s.vertical_tap_max_ms / 1000.0:
-            # No era un toque (movimiento normal hacia abajo): reanudamos el puntero.
+
+        def resume_downward() -> EngineResult:
+            """Descarta el toque y devuelve el control del puntero."""
             self._vertical_phase = _VerticalPhase.ARMED
             self._vertical_anchor = (x, y)
             self._vertical_last_y = y
             self._vertical_still_since = now
+            self._vertical_low_y = y
+            self._vertical_reversing = False
             self._vertical_ready_at = now
             return EngineResult(
                 commands=(MoveTo(x, y),),
@@ -902,11 +1005,18 @@ class GestureEngine:
                 hand_present=True,
             )
 
+        if dip > s.vertical_tap_max_distance or elapsed > s.vertical_tap_max_ms / 1000.0:
+            # Bajada demasiado profunda o larga: era movimiento normal.
+            return resume_downward()
+
         if dip <= s.vertical_tap_return_margin:
+            # El dedo volvió al punto de partida: clic en el ancla.
             self._vertical_phase = _VerticalPhase.ARMED
             self._vertical_anchor = (x, min(ay, y))
             self._vertical_last_y = y
             self._vertical_still_since = now
+            self._vertical_low_y = y
+            self._vertical_reversing = False
             self._vertical_ready_at = now + s.vertical_tap_cooldown_ms / 1000.0
             button, gesture = action
             return EngineResult(
@@ -914,5 +1024,17 @@ class GestureEngine:
                 gesture=gesture,
                 hand_present=True,
             )
+
+        if y > self._vertical_low_y:
+            self._vertical_low_y = y
+            self._vertical_reversing = False
+        elif not self._vertical_reversing and self._vertical_low_y - y >= s.vertical_tap_reversal:
+            self._vertical_reversing = True
+
+        # Si el dedo sigue bajando o se queda abajo sin empezar a volver, es
+        # un movimiento normal: devolvemos el puntero pronto, sin esperar al
+        # límite máximo del toque.
+        if not self._vertical_reversing and elapsed > s.vertical_tap_decision_ms / 1000.0:
+            return resume_downward()
 
         return EngineResult(gesture=Gesture.MOVE, hand_present=True)

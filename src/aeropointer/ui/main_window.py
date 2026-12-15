@@ -56,12 +56,14 @@ from aeropointer.ui.zone_editor import ZoneEditorDialog
 
 _TRIGGER_LABELS: dict[Trigger, str] = {
     Trigger.PINCH: "Pinza",
+    Trigger.SCISSOR: "Tijera (✌️)",
     Trigger.VERTICAL_TAP: "Toque vertical",
     Trigger.INDEX_TAP: "Toque de índice",
     Trigger.TWO_FINGER_TAP: "Toque de dos dedos",
 }
 _LEFT_TRIGGER_ORDER = (
     Trigger.PINCH,
+    Trigger.SCISSOR,
     Trigger.VERTICAL_TAP,
     Trigger.INDEX_TAP,
     Trigger.TWO_FINGER_TAP,
@@ -69,20 +71,30 @@ _LEFT_TRIGGER_ORDER = (
 _RIGHT_TRIGGER_ORDER = (
     Trigger.TWO_FINGER_TAP,
     Trigger.PINCH,
+    Trigger.SCISSOR,
     Trigger.VERTICAL_TAP,
     Trigger.INDEX_TAP,
 )
 _TRIGGER_ICONS: dict[Trigger, str] = {
     Trigger.PINCH: "🤏",
+    Trigger.SCISSOR: "✂️",
     Trigger.VERTICAL_TAP: "👆",
     Trigger.INDEX_TAP: "☝️",
     Trigger.TWO_FINGER_TAP: "✌️",
 }
 _TRIGGER_CLICK_HINTS: dict[Trigger, str] = {
     Trigger.PINCH: "Pinza pulgar–índice",
-    Trigger.VERTICAL_TAP: "Baja y sube el índice rápido",
+    Trigger.SCISSOR: "Con ✌️, abre y cierra índice y medio",
+    Trigger.VERTICAL_TAP: "Baja y sube el índice en el sitio",
     Trigger.INDEX_TAP: "Pliega y extiende el índice rápido",
-    Trigger.TWO_FINGER_TAP: "Toque con índice y medio",
+    Trigger.TWO_FINGER_TAP: "Con ✌️, ciérralos y vuelve a abrirlos",
+}
+_TRIGGER_DOUBLE_HINTS: dict[Trigger, str] = {
+    Trigger.PINCH: " · doble pinza = doble clic",
+    Trigger.SCISSOR: " · doble cierre = doble clic",
+    Trigger.VERTICAL_TAP: " · doble toque = doble clic",
+    Trigger.INDEX_TAP: " · doble toque = doble clic",
+    Trigger.TWO_FINGER_TAP: "",
 }
 
 
@@ -942,11 +954,7 @@ class MainWindow(QMainWindow):
         actions = self._config.actions
         left = actions.left_click
         right = actions.right_click
-        left_hint = _TRIGGER_CLICK_HINTS[left]
-        if left is Trigger.PINCH:
-            left_hint += " · doble pinza = doble clic"
-        elif left is not Trigger.TWO_FINGER_TAP:
-            left_hint += " · doble toque = doble clic"
+        left_hint = _TRIGGER_CLICK_HINTS[left] + _TRIGGER_DOUBLE_HINTS[left]
         entries: list[tuple[str, str, str]] = [
             ("☝️", "Mover puntero", "Solo el índice extendido"),
             (_TRIGGER_ICONS[left], "Clic izquierdo", left_hint),

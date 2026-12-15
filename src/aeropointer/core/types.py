@@ -51,6 +51,7 @@ class Trigger(StrEnum):
     """Gesto que puede disparar un clic o un arrastre."""
 
     PINCH = "pinch"
+    SCISSOR = "scissor"
     VERTICAL_TAP = "vertical_tap"
     INDEX_TAP = "index_tap"
     TWO_FINGER_TAP = "two_finger_tap"

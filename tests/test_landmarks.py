@@ -53,6 +53,16 @@ def test_pinch_ratio_reflects_tip_distance() -> None:
     assert features(touching).pinch_ratio == pytest.approx(0.1, abs=1e-6)
 
 
+def test_scissor_ratio_reflects_tip_gap_without_losing_extension() -> None:
+    open_hand = features(SyntheticHand(pose="two", scissor_ratio=0.32))
+    closed_hand = features(SyntheticHand(pose="two", scissor_ratio=0.10))
+    assert open_hand.is_two_fingers is True
+    assert closed_hand.is_two_fingers is True
+    assert open_hand.scissor_ratio == pytest.approx(0.32, abs=1e-3)
+    assert closed_hand.scissor_ratio == pytest.approx(0.10, abs=1e-3)
+    assert open_hand.scissor_ratio > closed_hand.scissor_ratio
+
+
 def test_landmarks_are_aspect_corrected() -> None:
     # La misma mano en un fotograma 4:3 no debe cambiar su pinza normalizada.
     wide = features(SyntheticHand(pose="pinch", pinch_ratio=0.2, aspect=16 / 9))

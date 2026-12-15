@@ -122,6 +122,22 @@ def test_out_of_range_and_wrong_types_are_sanitized(tmp_path: Path) -> None:
     assert loaded.actions.drag is DragMode.INDEX_HOLD
 
 
+def test_scissor_action_round_trips(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    config = AppConfig(
+        actions=ActionBindings(
+            left_click=Trigger.SCISSOR,
+            right_click=Trigger.TWO_FINGER_TAP,
+            drag=DragMode.NONE,
+        )
+    )
+    save_config(config, path)
+    loaded = load_config(path)
+    assert loaded.actions.left_click is Trigger.SCISSOR
+    assert loaded.actions.right_click is Trigger.TWO_FINGER_TAP
+    assert loaded.actions.drag is DragMode.NONE
+
+
 def test_invalid_actions_fall_back_to_safe_defaults(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     raw = {
