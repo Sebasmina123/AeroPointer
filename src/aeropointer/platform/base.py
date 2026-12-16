@@ -44,6 +44,14 @@ class MouseBackend(ABC):
     @abstractmethod
     def scroll(self, dx: int, dy: int) -> None: ...
 
+    def type_text(self, text: str) -> None:
+        """Escribe texto (teclado en pantalla). Por defecto no hace nada."""
+        return None
+
+    def press_key(self, key: str) -> None:
+        """Pulsa una tecla especial por nombre. Por defecto no hace nada."""
+        return None
+
     def release_all(self) -> None:
         for button in (Button.LEFT, Button.RIGHT, Button.MIDDLE):
             self.button_up(button)

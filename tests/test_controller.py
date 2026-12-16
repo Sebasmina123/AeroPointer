@@ -11,6 +11,7 @@ import pytest
 
 from aeropointer.config import AppConfig, CameraSettings, load_config
 from aeropointer.core.gesture_engine import ActionBindings
+from aeropointer.core.keyboard import KeyboardSettings
 from aeropointer.core.types import (
     Button,
     DragMode,
@@ -25,7 +26,7 @@ from aeropointer.platform.simulation import VirtualMouseBackend
 from aeropointer.runtime import controller as controller_module
 from aeropointer.runtime.controller import RuntimeController, RuntimeSnapshot
 from aeropointer.vision.camera import CameraError
-from tests.conftest import SyntheticHand
+from tests.conftest import ASPECT, SyntheticHand
 
 
 def wait_until(condition: Callable[[], bool], timeout: float = 4.0) -> bool:
@@ -559,6 +560,55 @@ def test_controller_gesture_pause_is_opt_in_and_applies_live(
         assert h.controller.latest_snapshot().paused is False
         assert load_config(tmp_path / "config.json").gesture.pause_with_gestures is False
     finally:
+        h.controller.stop()
+
+
+def test_controller_keyboard_manual_dwell_and_two_fist_gesture(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = AppConfig(keyboard=KeyboardSettings(dwell_ms=250))
+    h = make_harness(monkeypatch, tmp_path, config=config)
+    # Punta del indice sobre la tecla "a" del teclado por defecto: la region
+    # activa (0.18-0.82, 0.14-0.78) y la pantalla falsa 1000x500 llevan la
+    # punta al centro de la primera tecla de la fila de letras.
+    typing_hand = SyntheticHand(
+        pose="point",
+        cx=0.3195 + 0.085 / ASPECT,
+        cy=0.606 + 0.325,
+        handedness=HandSide.RIGHT,
+    )
+    h.detector.current = typing_hand.observation()
+    h.controller.start()
+    try:
+        assert wait_until(lambda: h.snapshot_gesture(Gesture.MOVE))
+        backend = h.backends[0]
+        snap = h.controller.latest_snapshot()
+        assert snap.keyboard_open is False
+        assert snap.finger_points == ()
+
+        # Apertura manual: aparecen los 5 puntos de la mano y se escribe «a».
+        h.controller.set_keyboard_open(True)
+        assert wait_until(lambda: h.controller.latest_snapshot().keyboard_open)
+        assert wait_until(lambda: len(h.controller.latest_snapshot().finger_points) == 5)
+        assert wait_until(lambda: backend.typed_text == "a")
+
+        h.controller.set_keyboard_open(False)
+        assert wait_until(lambda: not h.controller.latest_snapshot().keyboard_open)
+        assert h.controller.latest_snapshot().finger_points == ()
+
+        # Dos puños durante 2 s: abre; repetir el gesto lo cierra.
+        left_fist = SyntheticHand(pose="fist", cx=0.3, handedness=HandSide.LEFT)
+        right_fist = SyntheticHand(pose="fist", cx=0.7, handedness=HandSide.RIGHT)
+        h.detector.hands = (left_fist.observation(), right_fist.observation())
+        assert wait_until(lambda: h.controller.latest_snapshot().keyboard_open, timeout=5.0)
+        assert wait_until(
+            lambda: len(h.controller.latest_snapshot().finger_points) == 10, timeout=2.0
+        )
+        assert wait_until(
+            lambda: not h.controller.latest_snapshot().keyboard_open, timeout=5.0
+        )
+    finally:
+        h.detector.hands = ()
         h.controller.stop()
 
 

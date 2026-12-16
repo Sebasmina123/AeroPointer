@@ -43,6 +43,18 @@ def test_virtual_backend_clamps_and_tracks_buttons() -> None:
     assert backend.simulated is True
 
 
+def test_virtual_backend_types_text_and_special_keys() -> None:
+    backend = VirtualMouseBackend()
+    backend.type_text("Hola")
+    backend.press_key("enter")
+    backend.type_text("ñ")
+    backend.press_key("backspace")
+    backend.press_key("tab")
+    assert backend.typed_text == "Hola\n\t"
+    assert ("type", "Hola") in backend.history
+    assert ("key", "backspace") in backend.history
+
+
 def test_virtual_backend_default_screen_and_initial_cursor() -> None:
     backend = VirtualMouseBackend()
     assert backend.screen_rect() == ScreenRect(0, 0, 1920, 1080)

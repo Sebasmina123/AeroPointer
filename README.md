@@ -46,6 +46,7 @@ AeroPointer convierte la webcam en un dispositivo de entrada. Detecta los puntos
 - **Zona activa a tu medida y muy pequeña**: elige un área cómoda de hasta un **5 %** por lado y colócala en cualquier parte de la vista (0–100 %). Puedes usar el asistente de cuatro esquinas o el **editor manual** con 8 tiradores, campos X1/X2/Y1/Y2 y vista previa en vivo.
 - **Acciones configurables**: decide qué gesto hace clic izquierdo, clic derecho y cuánto arrastra. La **pinza** sigue siendo la opción por defecto; si te resulta incómoda, la **tijera (✌️)** y el **toque vertical** son alternativas para hacer clic sin pinzar.
 - **Gestos completos**: mover, clic izquierdo, doble clic, arrastrar, clic derecho y scroll; pausa y reanudación desde los controles, con pausa por gestos opcional.
+- **Teclado en pantalla**: ábrelo con los dos puños durante 2 s, escribe apuntando con tus dedos (cada punta aparece como un punto de color sobre el teclado) y ciérralo con el mismo gesto. Idioma, tamaño, posición, color y opacidad configurables.
 - **Modo dos manos opcional**: una mano mueve el puntero y la otra hace clic, arrastra y scroll. Tú eliges qué mano es cuál en la tarjeta **Manos**; el modo de una mano sigue siendo el de por defecto.
 - **Modo simulación por defecto**: al abrir la app tu mouse **no** se mueve hasta que lo actives expresamente.
 - **HUD flotante**: vista previa y gesto actual siempre encima, incluso con otra aplicación a pantalla completa.
@@ -68,6 +69,7 @@ La tabla muestra la configuración **por defecto**. En la tarjeta **Acciones** d
 | ☝️ **Toque de índice** | Desde apuntar, pliega el índice y vuelve a extenderlo rápido. | Alternativa: clic en el punto anterior. |
 | ✌️ **Toque con dos dedos** | Levanta índice y medio (✌️), ciérralos un instante como un puño suave y vuelve a abrirlos. | Clic derecho. |
 | 🖐️ **Tres dedos** | Levanta índice, medio y anillo y sube o baja la mano. | Scroll arriba / abajo. |
+| ⌨️ **Dos puños** | Cierra las dos manos en puño y mantenlas 2 s. | Abre o cierra el teclado en pantalla (si «Abrir con dos puños» está activado). |
 
 ### Pausa y reanudación
 
@@ -78,6 +80,16 @@ Si aun así quieres pausar con señas, activa **Pausar con gestos** en la tarjet
 - **✊ Puño mantenido** (~0,6 s): pausa los gestos.
 - **🖐️ Palma mantenida** (~0,6 s): reanuda los gestos.
 - En **modo dos manos**, estas señas las hace la mano de acciones.
+
+### Teclado en pantalla
+
+Con la opción **Abrir con dos puños** activada (por defecto), mantén **las dos manos en puño ✊✊ durante 2 segundos** y aparecerá el teclado; repite el gesto para cerrarlo. El panel y el HUD muestran el progreso de la cuenta. Mientras aparece, se está invocando o está abierto, los gestos normales del mouse quedan suspendidos para que no interfieran, y se liberan los botones que estuvieran pulsados.
+
+- **Puntos por dedo**: solo con el teclado abierto, cada punta de dedo se dibuja sobre el teclado con su color y etiqueta (izquierda/derecha y dedo). Con el teclado cerrado no aparece ningún punto.
+- **Escribir**: coloca un dedo extendido sobre una tecla y mantenlo un instante (tiempo de permanencia ajustable, 450 ms por defecto); una barra bajo la tecla muestra el progreso. También puedes elegir el modo **pinza sobre la tecla**. El texto se escribe en la aplicación que tenga el foco, sin que el teclado lo robe. En simulación no se escribe nada fuera de la app.
+- **Idioma y tamaño**: Español (España), Español (Latinoamérica), English (US) y English (UK), con mayúsculas, bloqueo de mayúsculas y capa de símbolos (`123`/`ABC`). Tamaños **Compacto** (menos teclas), **Estándar** y **Extendida** (F1–F12, flechas e inicio/fin).
+- **Personalizarlo**: en la tarjeta **Teclado en pantalla** puedes ajustar escala, posición predefinida, opacidad, color de acento (predefinidos o personalizado), permanencia, modo de pulsación, bloqueo de posición y estelas de los dedos. También puedes **arrastrarlo** desde su barra superior y **redimensionarlo** desde la esquina inferior derecha. Todo se guarda automáticamente.
+- Si el gesto se interrumpe porque una mano se abre o sale del encuadre, la cuenta de 2 s empieza de nuevo.
 
 ### Modo dos manos (opcional)
 
@@ -183,9 +195,10 @@ aeropointer
 5. **Elige tus acciones y manos** (opcional): en la tarjeta **Acciones** decide qué gesto hace clic izquierdo, clic derecho y cómo se arrastra. Por defecto todo funciona con pinza; si prefieres no pinzar, prueba **Tijera (✌️)** o **Toque vertical** como clic izquierdo. En la tarjeta **Manos** puedes activar el **Modo dos manos** y elegir qué mano mueve el puntero; la otra hará los clics.
 6. **Activa el control real**: pulsa el interruptor **Control real del mouse** y confirma el aviso. El indicador pasará a «En vivo».
 7. **Para pausar**: pulsa **Pausar**, elige **Pausar** en la bandeja o usa `Ctrl + Alt + Espacio`. Para volver, pulsa **Reanudar** o repite el atajo. Si activaste **Pausar con gestos**, también funcionan el puño y la palma mantenidos ~0,6 s.
-8. **Ajusta la sensación**: **Estabilización** reduce el temblor en reposo, **Suavizado** regula la reacción del filtro y **Velocidad de scroll** la rueda. Se aplican al instante y se guardan solos.
-9. **HUD flotante**: puedes activarlo o desactivarlo desde el panel o desde la bandeja. Arrástralo por cualquier zona libre para colocarlo donde quieras.
-10. **Cerrar**: la «X» oculta el panel en la bandeja del sistema y AeroPointer sigue activo en segundo plano. Para apagarlo del todo, pulsa **Cerrar app** en la tarjeta **Control del mouse** (o **Salir** en el menú de la bandeja).
+8. **Para escribir**: mantén los dos puños 2 s para abrir el teclado, apunta con tus dedos a las teclas y repite el gesto para cerrarlo. Personalízalo en la tarjeta **Teclado en pantalla**.
+9. **Ajusta la sensación**: **Estabilización** reduce el temblor en reposo, **Suavizado** regula la reacción del filtro y **Velocidad de scroll** la rueda. Se aplican al instante y se guardan solos.
+10. **HUD flotante**: puedes activarlo o desactivarlo desde el panel o desde la bandeja. Arrástralo por cualquier zona libre para colocarlo donde quieras.
+11. **Cerrar**: la «X» oculta el panel en la bandeja del sistema y AeroPointer sigue activo en segundo plano. Para apagarlo del todo, pulsa **Cerrar app** en la tarjeta **Control del mouse** (o **Salir** en el menú de la bandeja).
 
 ### Consejos para que los gestos respondan bien
 
@@ -214,11 +227,11 @@ AeroPointer guarda todo en `%LOCALAPPDATA%\AeroPointer\`:
 
 | Archivo | Contenido |
 | :--- | :--- |
-| `config.json` | Ajustes de cámara, zona activa, estabilización, suavizado, acciones, modo de manos, scroll, pausa por gestos opcional y preferencia del HUD. |
+| `config.json` | Ajustes de cámara, zona activa, estabilización, suavizado, acciones, modo de manos, scroll, pausa por gestos opcional, teclado en pantalla y preferencia del HUD. |
 | `models\hand_landmarker.task` | Modelo de detección de manos (regenerable con `download-model`). |
 | `logs\aeropointer.log` | Registro rotativo de la última ejecución (máximo ~3 MB). |
 
-- La configuración se escribe de forma **atómica** y se sanea al cargar: valores fuera de rango o tipos incorrectos vuelven a sus valores por defecto. Las configuraciones anteriores se migran conservando tus preferencias; las que no tenían modo de manos arrancan en modo de una mano con la derecha como puntero, y todas arrancan con **Pausar con gestos** desactivado.
+- La configuración se escribe de forma **atómica** y se sanea al cargar: valores fuera de rango o tipos incorrectos vuelven a sus valores por defecto. Las configuraciones anteriores se migran conservando tus preferencias; las que no tenían modo de manos arrancan en modo de una mano con la derecha como puntero, todas arrancan con **Pausar con gestos** desactivado, y las anteriores al esquema v5 estrenan el teclado con sus valores por defecto.
 - Puedes forzar otra ubicación del modelo con la variable de entorno `AEROPOINTER_MODEL`.
 - El botón **Restablecer** devuelve la zona activa, la estabilización, el suavizado y la velocidad de scroll a sus valores iniciales; las acciones configurables y la pausa por gestos se conservan.
 - La zona activa puede colocarse en cualquier parte de la vista (0–100 % en ambos ejes) y debe medir al menos un **5 %** de ancho y de alto; si se intenta hacer más pequeña, se restablece el eje afectado a la zona por defecto.
@@ -265,6 +278,8 @@ En [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) tienes el detalle de cada mód
 | Los gestos no se detectan bien | Busca luz frontal, evita fondos con mucho movimiento y mantén la mano completa dentro del encuadre. |
 | El modo dos manos no hace clic o mueve con la mano equivocada | Mira en la vista previa qué mano lleva la etiqueta «Puntero» y cuál «Acciones»; si están cambiadas, invierte **Mano del puntero** en la tarjeta **Manos**. Recuerda que en modo dos manos una mano solo mueve y la otra solo hace clics, scroll y arrastre (y la pausa por gestos si la activas). |
 | El puño o la palma ya no pausan | Es lo esperado: por defecto la pausa está solo en el botón **Pausar**, la bandeja y `Ctrl + Alt + Espacio`. Si quieres recuperar las señas, activa **Pausar con gestos** en la tarjeta **Control del mouse**. |
+| El teclado no aparece con los dos puños | Asegúrate de que ambas manos estén completas y reconocidas como puño (izquierda y derecha) durante 2 s seguidos, sin abrir los dedos, y de que **Abrir con dos puños** esté activado en la tarjeta **Teclado en pantalla**. También puedes abrirlo con el botón **Mostrar teclado**. |
+| El teclado aparece pero no escribe | Mantén el índice o el dedo medio extendido sobre una tecla hasta completar la barra de permanencia (o haz pinza si elegiste ese modo). Los demás dedos solo muestran su punto: no pulsan. En simulación el texto no sale de la app: activa el control real para escribir en otras aplicaciones. |
 | El atajo `Ctrl + Alt + Espacio` no responde | Alguna aplicación puede estar capturándolo. Usa el botón **Pausar** del panel; el botón de emergencia de la interfaz siempre está disponible. |
 | La app no arranca y no sé por qué | Mira `%LOCALAPPDATA%\AeroPointer\logs\aeropointer.log` o lanza `uv run aeropointer run --verbose`. |
 

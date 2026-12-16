@@ -12,6 +12,13 @@ from typing import Any
 from platformdirs import user_config_dir, user_data_dir
 
 from aeropointer.core.gesture_engine import ActionBindings, GestureSettings
+from aeropointer.core.keyboard import (
+    KeyboardLanguage,
+    KeyboardPosition,
+    KeyboardPressMode,
+    KeyboardSettings,
+    KeyboardSize,
+)
 from aeropointer.core.mathutil import clamp
 from aeropointer.core.types import DragMode, HandMode, HandSide, Trigger
 
@@ -25,7 +32,10 @@ APP_NAME = "AeroPointer"
 # v4: la pausa por gestos (puño/palma) pasa a ser opcional y desactivada por
 # defecto; las configuraciones anteriores arrancan con ella desactivada y
 # conservan sus preferencias y su velocidad de scroll.
-SCHEMA_VERSION = 4
+# v5: teclado en pantalla (idioma, tamaño, posición, color y opacidad). Las
+# configuraciones anteriores estrenan los valores por defecto del teclado y
+# conservan el resto de preferencias.
+SCHEMA_VERSION = 5
 
 # Límites de la zona activa. Ahora puede colocarse en cualquier parte del
 # encuadre y ser mucho más pequeña para reducir el recorrido de la mano.
@@ -120,6 +130,7 @@ class AppConfig:
     pointer: PointerSettings = field(default_factory=PointerSettings)
     gesture: GestureSettings = field(default_factory=GestureSettings)
     actions: ActionBindings = field(default_factory=ActionBindings)
+    keyboard: KeyboardSettings = field(default_factory=KeyboardSettings)
 
     @property
     def action_hand(self) -> HandSide:
@@ -143,6 +154,7 @@ class AppConfig:
             pointer=self.pointer.sanitized(),
             gesture=self.gesture.sanitized(),
             actions=self.actions.sanitized(),
+            keyboard=self.keyboard.sanitized(),
         )
 
 
@@ -189,6 +201,21 @@ def _config_to_dict(config: AppConfig) -> dict[str, Any]:
             "left_click": config.actions.left_click.value,
             "right_click": config.actions.right_click.value,
             "drag": config.actions.drag.value,
+        },
+        "keyboard": {
+            "gesture_enabled": config.keyboard.gesture_enabled,
+            "language": config.keyboard.language.value,
+            "size": config.keyboard.size.value,
+            "position": config.keyboard.position.value,
+            "anchor_x": config.keyboard.anchor_x,
+            "anchor_y": config.keyboard.anchor_y,
+            "scale": config.keyboard.scale,
+            "opacity": config.keyboard.opacity,
+            "accent": config.keyboard.accent,
+            "dwell_ms": config.keyboard.dwell_ms,
+            "press_mode": config.keyboard.press_mode.value,
+            "lock_position": config.keyboard.lock_position,
+            "show_trails": config.keyboard.show_trails,
         },
     }
 
@@ -302,6 +329,31 @@ def _config_from_dict(raw: Any) -> AppConfig:
         right_click=_parse_enum(act.get("right_click"), Trigger, default_actions.right_click),
         drag=_parse_enum(act.get("drag"), DragMode, default_actions.drag),
     ).sanitized()
+
+    if _schema_version(raw) >= SCHEMA_VERSION:
+        kb = _dict_section(raw, "keyboard")
+        default_kb = KeyboardSettings()
+        config.keyboard = KeyboardSettings(
+            gesture_enabled=bool(kb.get("gesture_enabled", default_kb.gesture_enabled))
+            if isinstance(kb.get("gesture_enabled", default_kb.gesture_enabled), bool)
+            else default_kb.gesture_enabled,
+            language=_parse_enum(kb.get("language"), KeyboardLanguage, default_kb.language),
+            size=_parse_enum(kb.get("size"), KeyboardSize, default_kb.size),
+            position=_parse_enum(kb.get("position"), KeyboardPosition, default_kb.position),
+            anchor_x=_clamp_number(kb.get("anchor_x", default_kb.anchor_x), 0.0, 1.0, default_kb.anchor_x),
+            anchor_y=_clamp_number(kb.get("anchor_y", default_kb.anchor_y), 0.0, 1.0, default_kb.anchor_y),
+            scale=_clamp_number(kb.get("scale", default_kb.scale), 0.6, 1.6, default_kb.scale),
+            opacity=_clamp_int(kb.get("opacity", default_kb.opacity), 35, 98, default_kb.opacity),
+            accent=kb.get("accent", default_kb.accent) if isinstance(kb.get("accent", default_kb.accent), str) else default_kb.accent,
+            dwell_ms=_clamp_int(kb.get("dwell_ms", default_kb.dwell_ms), 200, 1200, default_kb.dwell_ms),
+            press_mode=_parse_enum(kb.get("press_mode"), KeyboardPressMode, default_kb.press_mode),
+            lock_position=bool(kb.get("lock_position", default_kb.lock_position))
+            if isinstance(kb.get("lock_position", default_kb.lock_position), bool)
+            else default_kb.lock_position,
+            show_trails=bool(kb.get("show_trails", default_kb.show_trails))
+            if isinstance(kb.get("show_trails", default_kb.show_trails), bool)
+            else default_kb.show_trails,
+        ).sanitized()
 
     return config.sanitized()
 

@@ -17,6 +17,28 @@ logger = logging.getLogger(__name__)
 
 ULONG_PTR = ctypes.c_size_t
 INPUT_MOUSE = 0
+INPUT_KEYBOARD = 1
+
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+
+# Códigos de tecla virtual (VK) para las teclas especiales del teclado.
+_VIRTUAL_KEYS: dict[str, int] = {
+    "backspace": 0x08,
+    "tab": 0x09,
+    "enter": 0x0D,
+    "escape": 0x1B,
+    "page_up": 0x21,
+    "page_down": 0x22,
+    "end": 0x23,
+    "home": 0x24,
+    "left": 0x25,
+    "up": 0x26,
+    "right": 0x27,
+    "down": 0x28,
+    "delete": 0x2E,
+    **{f"f{i}": 0x6F + i for i in range(1, 13)},
+}
 
 MOUSEEVENTF_MOVE = 0x0001
 MOUSEEVENTF_LEFTDOWN = 0x0002
@@ -174,6 +196,40 @@ class WindowsMouseBackend(MouseBackend):
             self._send_mouse(MOUSEEVENTF_WHEEL, data=dy * WHEEL_DELTA)
         if dx:
             self._send_mouse(MOUSEEVENTF_HWHEEL, data=dx * WHEEL_DELTA)
+
+    def _send_keyboard(self, vk: int, scan: int, flags: int) -> None:
+        event = INPUT()
+        event.type = INPUT_KEYBOARD
+        event.ki.wVk = vk
+        event.ki.wScan = scan
+        event.ki.dwFlags = flags
+        event.ki.time = 0
+        event.ki.dwExtraInfo = 0
+        sent = _user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(INPUT))
+        if sent != 1:
+            self._send_failures += 1
+            if self._send_failures in (1, 100) or self._send_failures % 1000 == 0:
+                logger.warning(
+                    "SendInput no pudo inyectar la tecla (fallo #%d, error %d)",
+                    self._send_failures,
+                    ctypes.get_last_error(),
+                )
+
+    def type_text(self, text: str) -> None:
+        """Escribe texto con KEYEVENTF_UNICODE (admite cualquier carácter)."""
+        for char in text:
+            encoded = char.encode("utf-16-le")
+            for offset in range(0, len(encoded), 2):
+                unit = encoded[offset] | (encoded[offset + 1] << 8)
+                self._send_keyboard(0, unit, KEYEVENTF_UNICODE)
+                self._send_keyboard(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)
+
+    def press_key(self, key: str) -> None:
+        vk = _VIRTUAL_KEYS.get(key)
+        if vk is None:
+            return
+        self._send_keyboard(vk, 0, 0)
+        self._send_keyboard(vk, 0, KEYEVENTF_KEYUP)
 
     def release_all(self) -> None:
         for _down_flag, up_flag in _BUTTON_FLAGS.values():

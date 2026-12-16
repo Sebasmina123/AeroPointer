@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 
 import numpy as np
 from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QCloseEvent, QImage
+from PySide6.QtGui import QAction, QCloseEvent, QColor, QImage
 from PySide6.QtWidgets import (
     QApplication,
+    QColorDialog,
     QComboBox,
     QDialog,
     QFrame,
@@ -31,10 +33,20 @@ from PySide6.QtWidgets import (
 from aeropointer import __version__
 from aeropointer.config import AppConfig
 from aeropointer.core.gesture_engine import ActionBindings, rebind_actions
+from aeropointer.core.keyboard import (
+    KeyboardLanguage,
+    KeyboardPosition,
+    KeyboardPressMode,
+    KeyboardSettings,
+    KeyboardSize,
+    build_layout,
+    with_position_preset,
+)
 from aeropointer.core.types import DragMode, HandMode, HandSide, Trigger
 from aeropointer.runtime.controller import RuntimeController, RuntimeSnapshot
 from aeropointer.ui.calibration import CalibrationDialog
 from aeropointer.ui.hud import HUD
+from aeropointer.ui.keyboard_overlay import KeyboardOverlay
 from aeropointer.ui.presentation import (
     HOTKEY_LABEL,
     gesture_display,
@@ -135,6 +147,8 @@ class MainWindow(QMainWindow):
         self._tray: QSystemTrayIcon | None = None
         self._tray_pause_action: QAction | None = None
         self._tray_hud_action: QAction | None = None
+        self._tray_keyboard_action: QAction | None = None
+        self._syncing_keyboard = False
         self._tray_hint_shown = False
         self._quitting = False
         self._syncing_actions = False
@@ -146,6 +160,9 @@ class MainWindow(QMainWindow):
 
         self._hud = HUD()
         self._hud.close_requested.connect(self._on_hud_close_requested)
+        self._keyboard_overlay = KeyboardOverlay()
+        self._keyboard_overlay.geometry_changed.connect(self._on_keyboard_geometry_changed)
+        self._keyboard_overlay.close_requested.connect(self._on_keyboard_close_requested)
 
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
@@ -162,6 +179,10 @@ class MainWindow(QMainWindow):
         self._stabilization_timer = QTimer(self)
         self._stabilization_timer.setSingleShot(True)
         self._stabilization_timer.timeout.connect(self._commit_stabilization)
+
+        self._keyboard_timer = QTimer(self)
+        self._keyboard_timer.setSingleShot(True)
+        self._keyboard_timer.timeout.connect(self._commit_keyboard_sliders)
 
         self._build_ui()
         self._init_controls_from_config()
@@ -469,6 +490,159 @@ class MainWindow(QMainWindow):
         act.addWidget(actions_hint)
         layout.addWidget(actions_card)
 
+        # ------------------------------------------------------------ Teclado
+        keyboard_card, kbd = card()
+        keyboard_title = QLabel("Teclado en pantalla")
+        keyboard_title.setProperty("role", "cardTitle")
+        kbd.addWidget(keyboard_title)
+
+        kb_gesture_row = QHBoxLayout()
+        kb_gesture_row.setSpacing(10)
+        kb_gesture_text = QVBoxLayout()
+        kb_gesture_text.setSpacing(1)
+        kb_gesture_label = QLabel("Abrir con dos puños")
+        kb_gesture_label.setProperty("role", "controlLabel")
+        kb_gesture_hint = QLabel("Mantén los dos puños 2 s para mostrarlo u ocultarlo")
+        kb_gesture_hint.setProperty("role", "controlHint")
+        kb_gesture_hint.setWordWrap(True)
+        kb_gesture_text.addWidget(kb_gesture_label)
+        kb_gesture_text.addWidget(kb_gesture_hint)
+        kb_gesture_row.addLayout(kb_gesture_text, 1)
+        self.keyboard_gesture_toggle = ToggleSwitch(True)
+        self.keyboard_gesture_toggle.setToolTip(
+            "Abrir y cerrar el teclado manteniendo los dos puños durante 2 segundos"
+        )
+        kb_gesture_row.addWidget(self.keyboard_gesture_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
+        kbd.addLayout(kb_gesture_row)
+
+        self.keyboard_button = QPushButton("Mostrar teclado")
+        self.keyboard_button.setMinimumHeight(36)
+        self.keyboard_button.setProperty("variant", "outline")
+        self.keyboard_button.setToolTip("Mostrar u ocultar el teclado en pantalla al instante")
+        kbd.addWidget(self.keyboard_button)
+
+        self.keyboard_language_combo = QComboBox()
+        self.keyboard_language_combo.addItem("Español (España)", KeyboardLanguage.ES_ES.value)
+        self.keyboard_language_combo.addItem("Español (Latinoamérica)", KeyboardLanguage.ES_LATAM.value)
+        self.keyboard_language_combo.addItem("English (US)", KeyboardLanguage.EN_US.value)
+        self.keyboard_language_combo.addItem("English (UK)", KeyboardLanguage.EN_UK.value)
+        kbd.addLayout(self._combo_row("Idioma", self.keyboard_language_combo))
+
+        self.keyboard_size_combo = QComboBox()
+        self.keyboard_size_combo.addItem("Compacto (menos teclas)", KeyboardSize.COMPACT.value)
+        self.keyboard_size_combo.addItem("Estándar", KeyboardSize.STANDARD.value)
+        self.keyboard_size_combo.addItem("Extendida (más teclas)", KeyboardSize.EXTENDED.value)
+        kbd.addLayout(self._combo_row("Tamaño", self.keyboard_size_combo))
+
+        self.keyboard_position_combo = QComboBox()
+        self.keyboard_position_combo.addItem("Inferior centrado", KeyboardPosition.BOTTOM.value)
+        self.keyboard_position_combo.addItem("Centro", KeyboardPosition.CENTER.value)
+        self.keyboard_position_combo.addItem("Superior centrado", KeyboardPosition.TOP.value)
+        self.keyboard_position_combo.addItem("Inferior izquierda", KeyboardPosition.BOTTOM_LEFT.value)
+        self.keyboard_position_combo.addItem("Inferior derecha", KeyboardPosition.BOTTOM_RIGHT.value)
+        self.keyboard_position_combo.addItem("Superior izquierda", KeyboardPosition.TOP_LEFT.value)
+        self.keyboard_position_combo.addItem("Superior derecha", KeyboardPosition.TOP_RIGHT.value)
+        self.keyboard_position_combo.addItem("Personalizada", KeyboardPosition.CUSTOM.value)
+        kbd.addLayout(self._combo_row("Posición", self.keyboard_position_combo))
+
+        self.keyboard_press_combo = QComboBox()
+        self.keyboard_press_combo.addItem("Mantener sobre la tecla", KeyboardPressMode.DWELL.value)
+        self.keyboard_press_combo.addItem("Pinza sobre la tecla", KeyboardPressMode.PINCH.value)
+        kbd.addLayout(self._combo_row("Pulsar tecla", self.keyboard_press_combo))
+
+        def _keyboard_slider(
+            label_text: str, low: int, high: int, suffix: str
+        ) -> tuple[QSlider, QLabel, str]:
+            top = QHBoxLayout()
+            label = QLabel(label_text)
+            label.setProperty("role", "controlLabel")
+            value = QLabel("")
+            value.setProperty("role", "sliderValue")
+            value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            top.addWidget(label)
+            top.addStretch(1)
+            top.addWidget(value)
+            kbd.addLayout(top)
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(low, high)
+            kbd.addWidget(slider)
+            return slider, value, suffix
+
+        self.keyboard_scale_slider, self.keyboard_scale_value, _ = _keyboard_slider("Escala", 60, 160, "%")
+        self.keyboard_opacity_slider, self.keyboard_opacity_value, _ = _keyboard_slider("Opacidad", 35, 98, "%")
+        self.keyboard_dwell_slider, self.keyboard_dwell_value, _ = _keyboard_slider("Permanencia", 200, 1200, " ms")
+
+        color_row = QHBoxLayout()
+        color_row.setSpacing(8)
+        color_label = QLabel("Color")
+        color_label.setProperty("role", "controlLabel")
+        color_row.addWidget(color_label)
+        self._keyboard_color_buttons: list[QPushButton] = []
+        for color_name, hex_value in (
+            ("turquesa", "#38D6BE"),
+            ("azul", "#5B9DFF"),
+            ("magenta", "#FF5CAA"),
+            ("ámbar", "#FFB454"),
+            ("verde", "#7BE382"),
+        ):
+            button = QPushButton("")
+            button.setFixedSize(28, 28)
+            button.setToolTip(f"Color {color_name} ({hex_value})")
+            button.setStyleSheet(
+                f"QPushButton {{ background: {hex_value}; border: 2px solid #223041; border-radius: 14px; }}"
+            )
+            button.clicked.connect(
+                lambda _checked=False, value=hex_value: self._on_keyboard_color_changed(value)
+            )
+            self._keyboard_color_buttons.append(button)
+            color_row.addWidget(button)
+        self.keyboard_color_label = QLabel("#38D6BE")
+        self.keyboard_color_label.setProperty("role", "sliderValue")
+        color_row.addWidget(self.keyboard_color_label)
+        self.keyboard_color_button = QPushButton("Color…")
+        self.keyboard_color_button.setToolTip("Elegir un color personalizado para el teclado")
+        color_row.addWidget(self.keyboard_color_button)
+        kbd.addLayout(color_row)
+
+        def _keyboard_toggle_row(label_text: str, hint_text: str) -> ToggleSwitch:
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            text = QVBoxLayout()
+            text.setSpacing(1)
+            label = QLabel(label_text)
+            label.setProperty("role", "controlLabel")
+            hint = QLabel(hint_text)
+            hint.setProperty("role", "controlHint")
+            hint.setWordWrap(True)
+            text.addWidget(label)
+            text.addWidget(hint)
+            row.addLayout(text, 1)
+            toggle = ToggleSwitch(False)
+            row.addWidget(toggle, 0, Qt.AlignmentFlag.AlignVCenter)
+            kbd.addLayout(row)
+            return toggle
+
+        self.keyboard_lock_toggle = _keyboard_toggle_row(
+            "Bloquear posición", "Impide arrastrar o redimensionar el teclado"
+        )
+        self.keyboard_trails_toggle = _keyboard_toggle_row(
+            "Estelas de dedos", "Dibuja la trayectoria de cada punta en el teclado"
+        )
+        self.keyboard_trails_toggle.set_checked_silently(True)
+
+        self.keyboard_reset_button = QPushButton("Restablecer teclado")
+        self.keyboard_reset_button.setProperty("variant", "ghost")
+        kbd.addWidget(self.keyboard_reset_button)
+
+        keyboard_hint = QLabel(
+            "Los cambios se aplican al instante. Arrastra el teclado desde su barra "
+            "superior y redimensiónalo desde la esquina inferior derecha."
+        )
+        keyboard_hint.setProperty("role", "small")
+        keyboard_hint.setWordWrap(True)
+        kbd.addWidget(keyboard_hint)
+        layout.addWidget(keyboard_card)
+
         # ------------------------------------------------------------ Ajustes
         adjust_card, adj = card()
         adjust_title = QLabel("Sensación de uso")
@@ -641,6 +815,185 @@ class MainWindow(QMainWindow):
         self._sync_hands_controls()
         self.region_label.setText(region_text(cfg.pointer.active_region))
         self._sync_action_controls()
+        self._init_keyboard_controls_from_config()
+        self._rebuild_guide()
+
+    # ------------------------------------------------------------- teclado (UI)
+    def _init_keyboard_controls_from_config(self) -> None:
+        self._sync_keyboard_controls()
+        self.keyboard_gesture_toggle.toggled.connect(self._on_keyboard_gesture_toggled)
+        self.keyboard_button.clicked.connect(self._on_keyboard_button_clicked)
+        self.keyboard_language_combo.currentIndexChanged.connect(
+            self._on_keyboard_language_changed
+        )
+        self.keyboard_size_combo.currentIndexChanged.connect(self._on_keyboard_size_changed)
+        self.keyboard_position_combo.currentIndexChanged.connect(
+            self._on_keyboard_position_changed
+        )
+        self.keyboard_press_combo.currentIndexChanged.connect(
+            self._on_keyboard_press_mode_changed
+        )
+        self.keyboard_scale_slider.valueChanged.connect(self._on_keyboard_slider_changed)
+        self.keyboard_opacity_slider.valueChanged.connect(self._on_keyboard_slider_changed)
+        self.keyboard_dwell_slider.valueChanged.connect(self._on_keyboard_slider_changed)
+        self.keyboard_color_button.clicked.connect(self._on_keyboard_custom_color)
+        self.keyboard_lock_toggle.toggled.connect(self._on_keyboard_lock_toggled)
+        self.keyboard_trails_toggle.toggled.connect(self._on_keyboard_trails_toggled)
+        self.keyboard_reset_button.clicked.connect(self._on_keyboard_reset_clicked)
+
+    def _sync_keyboard_controls(self) -> None:
+        kb = self._config.keyboard
+        self._syncing_keyboard = True
+        try:
+            self.keyboard_gesture_toggle.set_checked_silently(kb.gesture_enabled)
+            for combo, value in (
+                (self.keyboard_language_combo, kb.language.value),
+                (self.keyboard_size_combo, kb.size.value),
+                (self.keyboard_position_combo, kb.position.value),
+                (self.keyboard_press_combo, kb.press_mode.value),
+            ):
+                combo.blockSignals(True)
+                try:
+                    index = combo.findData(value)
+                    if index >= 0:
+                        combo.setCurrentIndex(index)
+                finally:
+                    combo.blockSignals(False)
+            for slider, slider_value in (
+                (self.keyboard_scale_slider, round(kb.scale * 100)),
+                (self.keyboard_opacity_slider, kb.opacity),
+                (self.keyboard_dwell_slider, kb.dwell_ms),
+            ):
+                slider.blockSignals(True)
+                try:
+                    slider.setValue(int(slider_value))
+                finally:
+                    slider.blockSignals(False)
+            self.keyboard_scale_value.setText(f"{round(kb.scale * 100)} %")
+            self.keyboard_opacity_value.setText(f"{kb.opacity} %")
+            self.keyboard_dwell_value.setText(f"{kb.dwell_ms} ms")
+            self.keyboard_color_label.setText(kb.accent)
+            self.keyboard_lock_toggle.set_checked_silently(kb.lock_position)
+            self.keyboard_trails_toggle.set_checked_silently(kb.show_trails)
+            self.keyboard_button.setText(
+                "Ocultar teclado" if self._snap.keyboard_open else "Mostrar teclado"
+            )
+        finally:
+            self._syncing_keyboard = False
+
+    def _apply_keyboard_settings(self, settings: KeyboardSettings) -> None:
+        self._controller.set_keyboard_settings(settings)
+        self._config = self._controller.config
+        self._sync_keyboard_controls()
+        self._rebuild_guide()
+
+    def _keyboard_combo_value(self, combo: QComboBox) -> str:
+        data = combo.currentData()
+        return str(data) if data else ""
+
+    def _on_keyboard_gesture_toggled(self, checked: bool) -> None:
+        if self._syncing_keyboard:
+            return
+        self._apply_keyboard_settings(replace(self._config.keyboard, gesture_enabled=checked))
+
+    def _on_keyboard_button_clicked(self) -> None:
+        self._controller.toggle_keyboard()
+        self._refresh_timer.start(300)
+
+    def _on_keyboard_close_requested(self) -> None:
+        self._controller.set_keyboard_open(False)
+        self._refresh_timer.start(300)
+
+    def _on_keyboard_geometry_changed(self, anchor_x: float, anchor_y: float, scale: float) -> None:
+        self._controller.set_keyboard_anchor(anchor_x, anchor_y, scale)
+        self._config = self._controller.config
+        self._sync_keyboard_controls()
+
+    def _on_keyboard_language_changed(self, _index: int) -> None:
+        if self._syncing_keyboard:
+            return
+        try:
+            language = KeyboardLanguage(self._keyboard_combo_value(self.keyboard_language_combo))
+        except ValueError:
+            return
+        self._apply_keyboard_settings(replace(self._config.keyboard, language=language))
+
+    def _on_keyboard_size_changed(self, _index: int) -> None:
+        if self._syncing_keyboard:
+            return
+        try:
+            size = KeyboardSize(self._keyboard_combo_value(self.keyboard_size_combo))
+        except ValueError:
+            return
+        self._apply_keyboard_settings(replace(self._config.keyboard, size=size))
+
+    def _on_keyboard_position_changed(self, _index: int) -> None:
+        if self._syncing_keyboard:
+            return
+        try:
+            preset = KeyboardPosition(self._keyboard_combo_value(self.keyboard_position_combo))
+        except ValueError:
+            return
+        if preset is KeyboardPosition.CUSTOM:
+            return
+        screen = QApplication.primaryScreen()
+        area = screen.availableGeometry() if screen is not None else None
+        screen_aspect = (area.width() / area.height()) if area is not None and area.height() > 0 else 16 / 9
+        kb = self._config.keyboard
+        layout = build_layout(kb.language, kb.size, self._snap.keyboard_layer, self._snap.keyboard_shifted)
+        self._apply_keyboard_settings(with_position_preset(kb, preset, screen_aspect, layout.aspect()))
+
+    def _on_keyboard_press_mode_changed(self, _index: int) -> None:
+        if self._syncing_keyboard:
+            return
+        try:
+            mode = KeyboardPressMode(self._keyboard_combo_value(self.keyboard_press_combo))
+        except ValueError:
+            return
+        self._apply_keyboard_settings(replace(self._config.keyboard, press_mode=mode))
+
+    def _on_keyboard_slider_changed(self, _value: int) -> None:
+        if self._syncing_keyboard:
+            return
+        self.keyboard_scale_value.setText(f"{self.keyboard_scale_slider.value()} %")
+        self.keyboard_opacity_value.setText(f"{self.keyboard_opacity_slider.value()} %")
+        self.keyboard_dwell_value.setText(f"{self.keyboard_dwell_slider.value()} ms")
+        self._keyboard_timer.start(180)
+
+    def _commit_keyboard_sliders(self) -> None:
+        self._apply_keyboard_settings(
+            replace(
+                self._config.keyboard,
+                scale=self.keyboard_scale_slider.value() / 100.0,
+                opacity=self.keyboard_opacity_slider.value(),
+                dwell_ms=self.keyboard_dwell_slider.value(),
+            )
+        )
+
+    def _on_keyboard_color_changed(self, value: str) -> None:
+        self._apply_keyboard_settings(replace(self._config.keyboard, accent=value.upper()))
+
+    def _on_keyboard_custom_color(self) -> None:
+        chosen = QColorDialog.getColor(
+            QColor(self._config.keyboard.accent), self, "Color del teclado"
+        )
+        if chosen.isValid():
+            self._on_keyboard_color_changed(chosen.name().upper())
+
+    def _on_keyboard_lock_toggled(self, checked: bool) -> None:
+        if self._syncing_keyboard:
+            return
+        self._apply_keyboard_settings(replace(self._config.keyboard, lock_position=checked))
+
+    def _on_keyboard_trails_toggled(self, checked: bool) -> None:
+        if self._syncing_keyboard:
+            return
+        self._apply_keyboard_settings(replace(self._config.keyboard, show_trails=checked))
+
+    def _on_keyboard_reset_clicked(self) -> None:
+        self._controller.reset_keyboard_settings()
+        self._config = self._controller.config
+        self._sync_keyboard_controls()
         self._rebuild_guide()
 
     # ------------------------------------------------------------------ bandeja
@@ -659,6 +1012,10 @@ class MainWindow(QMainWindow):
         self._tray_hud_action.setCheckable(True)
         self._tray_hud_action.setChecked(self._config.show_hud)
         self._tray_hud_action.triggered.connect(self._on_tray_hud_toggled)
+        self._tray_keyboard_action = menu.addAction("Teclado en pantalla")
+        self._tray_keyboard_action.setCheckable(True)
+        self._tray_keyboard_action.setChecked(self._config.keyboard.gesture_enabled)
+        self._tray_keyboard_action.triggered.connect(self._on_tray_keyboard_toggled)
         menu.addSeparator()
         quit_action = menu.addAction("Salir")
         quit_action.triggered.connect(self._quit_app)
@@ -678,6 +1035,10 @@ class MainWindow(QMainWindow):
         self.hud_toggle.set_checked_silently(checked)
         self._apply_hud_visibility(checked)
 
+    def _on_tray_keyboard_toggled(self, checked: bool) -> None:
+        self._controller.set_keyboard_open(checked)
+        self._refresh_timer.start(300)
+
     def _show_window(self) -> None:
         self.showNormal()
         self.raise_()
@@ -687,6 +1048,7 @@ class MainWindow(QMainWindow):
         self._quitting = True
         self._controller.shutdown()
         self._hud.close()
+        self._keyboard_overlay.close()
         if self._tray is not None:
             self._tray.hide()
         app = QApplication.instance()
@@ -697,6 +1059,7 @@ class MainWindow(QMainWindow):
         """Llamado al salir de la aplicación."""
         self._controller.shutdown()
         self._hud.close()
+        self._keyboard_overlay.close()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         tray_available = self._tray is not None and self._tray.isVisible()
@@ -704,6 +1067,7 @@ class MainWindow(QMainWindow):
             self._quitting = True
             self._controller.shutdown()
             self._hud.close()
+            self._keyboard_overlay.close()
             super().closeEvent(event)
             return
         event.ignore()
@@ -823,6 +1187,10 @@ class MainWindow(QMainWindow):
         self.restart_button.setEnabled(not snapshot.loading)
         self.calibrate_button.setEnabled(can_control)
         self.edit_zone_button.setEnabled(can_control)
+        self.keyboard_button.setText(
+            "Ocultar teclado" if snapshot.keyboard_open else "Mostrar teclado"
+        )
+        self.keyboard_button.setEnabled(can_control)
 
         # Métricas
         if snapshot.running:
@@ -855,7 +1223,10 @@ class MainWindow(QMainWindow):
             self._tray_pause_action.setText("Reanudar" if snapshot.paused else "Pausar")
         if self._tray_hud_action is not None:
             self._tray_hud_action.setChecked(self.hud_toggle.isChecked())
+        if self._tray_keyboard_action is not None:
+            self._tray_keyboard_action.setChecked(snapshot.keyboard_open)
 
+        self._keyboard_overlay.update_snapshot(snapshot)
         self._hud.update_snapshot(snapshot)
 
     @staticmethod
@@ -1119,9 +1490,13 @@ class MainWindow(QMainWindow):
             [
                 (_TRIGGER_ICONS[right], "Clic derecho", right_hint),
                 ("🖐️", "Scroll", scroll_hint),
-                (pause_icon, pause_title, pause_hint),
             ]
         )
+        if self._config.keyboard.gesture_enabled:
+            entries.append(
+                ("⌨️", "Teclado", "Dos puños durante 2 s para abrirlo o cerrarlo")
+            )
+        entries.append((pause_icon, pause_title, pause_hint))
         return entries
 
     def _rebuild_guide(self) -> None:

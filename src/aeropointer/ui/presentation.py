@@ -57,6 +57,10 @@ def mode_pill(snapshot: RuntimeSnapshot) -> tuple[str, str]:
         return "Iniciando…", "neutral"
     if not snapshot.running:
         return "Detenida", "neutral"
+    if snapshot.keyboard_open:
+        return "Teclado", "live"
+    if snapshot.keyboard_summon_progress > 0:
+        return "Teclado…", "warning"
     if snapshot.paused:
         return "En pausa", "warning"
     if snapshot.simulated:
@@ -87,6 +91,27 @@ def gesture_display(snapshot: RuntimeSnapshot) -> DisplayInfo:
 
     hold_text: str | None = None
     hold_tone = "normal"
+    if snapshot.keyboard_open:
+        return DisplayInfo(
+            "Teclado en pantalla",
+            "Apunta con tus dedos sobre las teclas y mantenlos un instante para escribir · "
+            "dos puños durante 2 s para cerrarlo.",
+            (
+                "Mantén los dos puños para cerrar el teclado"
+                if snapshot.keyboard_summon_progress > 0
+                else None
+            ),
+            snapshot.keyboard_summon_progress,
+            "warning",
+        )
+    if snapshot.keyboard_summon_progress > 0:
+        return DisplayInfo(
+            "Teclado en pantalla",
+            "Sigue manteniendo los dos puños para abrir el teclado…",
+            "Mantén los dos puños para abrir el teclado",
+            snapshot.keyboard_summon_progress,
+            "warning",
+        )
     if snapshot.hold_action is HoldAction.PAUSE:
         hold_text = (
             f"Mantén el puño con la mano {action_side} para pausar"

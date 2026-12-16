@@ -201,6 +201,24 @@ def test_gesture_display_hold_progress_and_tone() -> None:
     assert idle.hold_text is None
 
 
+def test_gesture_display_keyboard_states() -> None:
+    assert mode_pill(snap(keyboard_open=True)) == ("Teclado", "live")
+    assert mode_pill(snap(keyboard_summon_progress=0.5)) == ("Teclado…", "warning")
+
+    opened = gesture_display(snap(keyboard_open=True))
+    assert opened.title == "Teclado en pantalla"
+    assert "dos puños" in opened.hint
+    assert opened.hold_text is None
+
+    closing = gesture_display(snap(keyboard_open=True, keyboard_summon_progress=0.5))
+    assert closing.hold_text == "Mantén los dos puños para cerrar el teclado"
+    assert closing.hold_progress == 0.5
+
+    summoning = gesture_display(snap(keyboard_summon_progress=0.25))
+    assert summoning.title == "Teclado en pantalla"
+    assert "dos puños" in (summoning.hold_text or "")
+
+
 # ------------------------------------------------------------------- overlay
 def test_render_preview_shape_and_overlay_changes_pixels() -> None:
     frame = np.full((360, 640, 3), 40, dtype=np.uint8)

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from aeropointer.core.filters import OneEuroAxis
 from aeropointer.core.mathutil import clamp, lerp
 from aeropointer.core.types import Button
-from aeropointer.platform.base import MouseBackend
+from aeropointer.platform.base import MouseBackend, ScreenRect
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +255,18 @@ class PointerOutput:
     def scroll(self, dx: int, dy: int) -> None:
         with self._lock:
             self._backend.scroll(dx, dy)
+
+    def screen_rect(self) -> ScreenRect:
+        with self._lock:
+            return self._backend.screen_rect()
+
+    def type_text(self, text: str) -> None:
+        with self._lock:
+            self._backend.type_text(text)
+
+    def press_key(self, key: str) -> None:
+        with self._lock:
+            self._backend.press_key(key)
 
     def release_all(self) -> None:
         with self._lock:

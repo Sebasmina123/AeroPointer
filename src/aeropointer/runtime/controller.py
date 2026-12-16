@@ -32,6 +32,15 @@ from aeropointer.core.gesture_engine import (
     GestureRouter,
     route_observations,
 )
+from aeropointer.core.keyboard import (
+    FingerPoint,
+    KeyboardEngine,
+    KeyboardLayer,
+    KeyboardPosition,
+    KeyboardResult,
+    KeyboardSettings,
+    keyboard_rect_norm,
+)
 from aeropointer.core.landmarks import HandFeatures, HandGeometry
 from aeropointer.core.types import (
     ButtonDown,
@@ -108,6 +117,16 @@ class RuntimeSnapshot:
     active_region: ActiveRegion = DEFAULT_REGION
     dragging: bool = False
     actions: ActionBindings = field(default_factory=ActionBindings)
+    keyboard: KeyboardSettings = field(default_factory=KeyboardSettings)
+    keyboard_open: bool = False
+    keyboard_rect: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    keyboard_summon_progress: float = 0.0
+    finger_points: tuple[FingerPoint, ...] = ()
+    keyboard_highlight: str | None = None
+    keyboard_highlight_progress: float = 0.0
+    keyboard_layer: KeyboardLayer = KeyboardLayer.LETTERS
+    keyboard_shifted: bool = False
+    keyboard_caps: bool = False
 
     @property
     def mode(self) -> str:
@@ -152,6 +171,7 @@ class RuntimeController:
         self._calibrating = False
         self._preview_region: ActiveRegion | None = None
         self._pause_ops: deque[str] = deque()
+        self._keyboard_ops: deque[str] = deque()
         self._settings_dirty = False
         self._probe = CalibrationProbe()
         self._output: PointerOutput | None = None
@@ -171,6 +191,7 @@ class RuntimeController:
             pointer_hand=self._config.pointer_hand,
             active_region=self._config.pointer.active_region,
             actions=self._config.actions,
+            keyboard=self._config.keyboard,
         )
         self._last_progress_emit = 0.0
 
@@ -304,6 +325,47 @@ class RuntimeController:
         config.gesture = replace(config.gesture, pause_with_gestures=bool(enabled))
         self._commit(config)
 
+    # ------------------------------------------------------- teclado en pantalla
+    def set_keyboard_settings(self, settings: KeyboardSettings) -> None:
+        config = self.config
+        config.keyboard = settings.sanitized()
+        self._commit(config)
+
+    def set_keyboard_anchor(
+        self, anchor_x: float, anchor_y: float, scale: float | None = None
+    ) -> None:
+        """Guarda una nueva posición (y opcionalmente escala) del teclado."""
+        config = self.config
+        keyboard = config.keyboard
+        updated = replace(
+            keyboard,
+            position=KeyboardPosition.CUSTOM,
+            anchor_x=float(anchor_x),
+            anchor_y=float(anchor_y),
+            scale=float(scale) if scale is not None else keyboard.scale,
+        )
+        config.keyboard = updated.sanitized()
+        self._commit(config)
+
+    def reset_keyboard_settings(self) -> None:
+        config = self.config
+        config.keyboard = KeyboardSettings()
+        self._commit(config)
+
+    def toggle_keyboard(self) -> None:
+        with self._lock:
+            self._keyboard_ops.append("toggle")
+
+    def set_keyboard_open(self, is_open: bool) -> None:
+        with self._lock:
+            self._keyboard_ops.append("open" if is_open else "close")
+
+    def _drain_keyboard_ops(self) -> list[str]:
+        with self._lock:
+            ops = list(self._keyboard_ops)
+            self._keyboard_ops.clear()
+            return ops
+
     def set_active_region(self, region: ActiveRegion) -> None:
         config = self.config
         config.pointer = config.pointer.with_region(region).sanitized()
@@ -375,6 +437,7 @@ class RuntimeController:
             hand_mode = self._config.hand_mode
             pointer_hand = self._config.pointer_hand
             pause_with_gestures = self._config.gesture.pause_with_gestures
+            keyboard = self._config.keyboard
         return RuntimeSnapshot(
             loading=True,
             notice=notice,
@@ -384,6 +447,7 @@ class RuntimeController:
             pointer_hand=pointer_hand,
             active_region=region,
             actions=actions,
+            keyboard=keyboard,
         )
 
     def _on_model_progress(self, received: int, total: int) -> None:
@@ -432,6 +496,7 @@ class RuntimeController:
                 config.hand_mode,
                 config.pointer_hand,
             )
+            keyboard_engine = KeyboardEngine(config.keyboard)
             hand_mode = config.hand_mode
             pointer_hand = config.pointer_hand
             mapper = PointerMapper(
@@ -461,6 +526,7 @@ class RuntimeController:
                 active_region=region,
                 pointer_norm=output.current_position(),
                 actions=engine.actions,
+                keyboard=keyboard_engine.settings,
             )
             last_snapshot_emit = time.monotonic()
             self._publish(ready)
@@ -484,14 +550,37 @@ class RuntimeController:
                 calibrating = self._is_calibrating()
                 # Cambios de modo de pausa (botón, atajo global o calibración).
                 if not calibrating:
-                    for op in self._drain_pause_ops():
+                    pause_ops = self._drain_pause_ops()
+                    for op in pause_ops:
                         self._apply_pause_op(op, engine, output, mapper, now)
+                    if pause_ops:
+                        # Pausar detiene también el teclado por seguridad.
+                        keyboard_engine.close()
                 else:
                     self._drain_pause_ops()
+
+                # Apertura/cierre manual del teclado (botón del panel/bandeja).
+                if not calibrating:
+                    for op in self._drain_keyboard_ops():
+                        was_open = keyboard_engine.is_open
+                        if op == "toggle":
+                            keyboard_engine.toggle()
+                        elif op == "open":
+                            keyboard_engine.set_open(True)
+                        else:
+                            keyboard_engine.set_open(False)
+                        if keyboard_engine.is_open and not was_open:
+                            for command in engine.release_holds(now):
+                                self._execute(command, mapper, output, now)
+                            output.release_all()
+                            mapper.reset()
+                else:
+                    self._drain_keyboard_ops()
 
                 if calibrating and not was_calibrating:
                     calib_was_paused = engine.paused
                     engine.force_pause(now)
+                    keyboard_engine.close()
                     output.release_all()
                     mapper.reset()
                 if not calibrating and was_calibrating and not calib_was_paused:
@@ -507,6 +596,7 @@ class RuntimeController:
                     previous_hands = (engine.mode, engine.pointer_hand)
                     engine.set_settings(new_cfg.gesture)
                     engine.set_actions(new_cfg.actions)
+                    keyboard_engine.set_settings(new_cfg.keyboard)
                     if previous_hands != (new_cfg.hand_mode, new_cfg.pointer_hand):
                         release_commands = engine.set_mode(
                             new_cfg.hand_mode, new_cfg.pointer_hand, now
@@ -575,11 +665,54 @@ class RuntimeController:
                 with self._lock:
                     self._probe = probe
 
+                current_region = self._current_region()
+                screen_rect = output.screen_rect()
+                screen_aspect = (
+                    screen_rect.width / screen_rect.height if screen_rect.height > 0 else 16 / 9
+                )
+                kb_settings = keyboard_engine.settings
+                kb_layout_aspect = keyboard_engine.layout().aspect()
+                kb_rect = keyboard_rect_norm(kb_settings, screen_aspect, kb_layout_aspect)
+
+                if calibrating:
+                    keyboard_engine.close()
+                    kb_result = KeyboardResult(
+                        open=False,
+                        layer=keyboard_engine.layer,
+                        shifted=keyboard_engine.shifted,
+                        caps=keyboard_engine.caps,
+                    )
+                else:
+                    kb_result = keyboard_engine.process(
+                        observations,
+                        now,
+                        active_region=current_region,
+                        keyboard_rect=kb_rect,
+                    )
+
+                for text in kb_result.texts:
+                    output.type_text(text)
+                for special in kb_result.specials:
+                    output.press_key(special)
+
                 if calibrating:
                     result = EngineResult(
                         gesture=Gesture.PAUSED,
                         hand_present=bool(pointer_obs or action_obs),
                         paused=True,
+                    )
+                    pointer_present = pointer_obs is not None
+                    action_present = action_obs is not None
+                elif kb_result.suppress_gestures:
+                    release_commands = engine.release_holds(now)
+                    if kb_result.toggled and kb_result.open:
+                        output.release_all()
+                        mapper.reset()
+                    result = EngineResult(
+                        commands=release_commands,
+                        gesture=Gesture.NEUTRAL,
+                        hand_present=bool(observations),
+                        paused=engine.paused,
                     )
                     pointer_present = pointer_obs is not None
                     action_present = action_obs is not None
@@ -622,6 +755,16 @@ class RuntimeController:
                     active_region=current_region,
                     dragging=result.dragging,
                     actions=engine.actions,
+                    keyboard=kb_settings,
+                    keyboard_open=kb_result.open,
+                    keyboard_rect=kb_rect,
+                    keyboard_summon_progress=kb_result.summon_progress,
+                    finger_points=kb_result.finger_points if kb_result.open else (),
+                    keyboard_highlight=kb_result.highlighted_key_id,
+                    keyboard_highlight_progress=kb_result.highlight_progress,
+                    keyboard_layer=kb_result.layer,
+                    keyboard_shifted=kb_result.shifted,
+                    keyboard_caps=kb_result.caps,
                 )
                 with self._lock:
                     self._snapshot = snapshot
@@ -700,6 +843,7 @@ class RuntimeController:
                     height=PREVIEW_HEIGHT,
                     scissor=scissor_guide,
                     hands=preview_hands,
+                    keyboard_points=kb_result.finger_points if kb_result.open else (),
                 )
                 self._publish_preview(preview)
 
@@ -741,6 +885,7 @@ class RuntimeController:
                 actions_now = self._config.actions
                 hand_mode_now = self._config.hand_mode
                 pointer_hand_now = self._config.pointer_hand
+                keyboard_now = self._config.keyboard
             final = replace(
                 base,
                 running=False,
@@ -763,6 +908,12 @@ class RuntimeController:
                 active_region=region_now,
                 dragging=False,
                 actions=actions_now,
+                keyboard=keyboard_now,
+                keyboard_open=False,
+                keyboard_summon_progress=0.0,
+                finger_points=(),
+                keyboard_highlight=None,
+                keyboard_highlight_progress=0.0,
             )
             self._publish(final)
 

@@ -36,6 +36,16 @@ _FINGER_CHAINS: dict[str, tuple[int, int, int, int]] = {
     "pinky": (PINKY_MCP, PINKY_PIP, PINKY_DIP, PINKY_TIP),
 }
 
+# Punta de cada dedo (incluido el pulgar) en el orden estándar de landmarks.
+FINGERTIP_INDEX: dict[str, int] = {
+    "thumb": THUMB_TIP,
+    "index": INDEX_TIP,
+    "middle": MIDDLE_TIP,
+    "ring": RING_TIP,
+    "pinky": PINKY_TIP,
+}
+FINGER_NAMES: tuple[str, ...] = ("thumb", "index", "middle", "ring", "pinky")
+
 
 @dataclass(frozen=True, slots=True)
 class HandFeatures:

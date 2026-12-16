@@ -251,7 +251,7 @@ def select_single_observation(
     return max(observations, key=lambda obs: HandGeometry(obs).hand_span())
 
 
-def _observation_side(obs: HandObservation) -> HandSide | None:
+def observation_side(obs: HandObservation) -> HandSide | None:
     """Lateralidad de la observación; si falta, usa la posición en imagen espejada."""
     if obs.handedness is not None:
         return obs.handedness
@@ -278,7 +278,7 @@ def route_observations(
     pointer: HandObservation | None = None
     action: HandObservation | None = None
     for obs in observations:
-        side = _observation_side(obs)
+        side = observation_side(obs)
         if side is pointer_hand:
             if pointer is None or HandGeometry(obs).hand_span() > HandGeometry(pointer).hand_span():
                 pointer = obs

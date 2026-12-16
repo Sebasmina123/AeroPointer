@@ -8,7 +8,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from aeropointer.core.types import HandObservation
+from aeropointer.core.keyboard import FINGER_COLORS_BGR, FingerPoint
+from aeropointer.core.types import HandObservation, HandSide
 
 HAND_CONNECTIONS: tuple[tuple[int, int], ...] = (
     (0, 1),
@@ -199,6 +200,7 @@ def render_preview(
     height: int = 360,
     scissor: ScissorGuide | None = None,
     hands: Sequence[PreviewHand] | None = None,
+    keyboard_points: Sequence[FingerPoint] = (),
 ) -> np.ndarray:
     """Redimensiona el fotograma y dibuja zona activa, esqueleto y puntero virtual.
 
@@ -250,6 +252,19 @@ def render_preview(
             _draw_hand(preview, observation, width, height, _ACCENT, scissor)
     elif observation is not None:
         _draw_hand(preview, observation, width, height, _ACCENT, scissor)
+
+    # Puntas de los dedos para el teclado: solo se reciben cuando está abierto.
+    for point in keyboard_points:
+        px = round(point.camera_x * (width - 1))
+        py = round(point.camera_y * (height - 1))
+        color = FINGER_COLORS_BGR.get(point.finger, _ACCENT)
+        side = "D" if point.side is HandSide.RIGHT else "I"
+        label = f"{side}:{point.finger[:2].upper()}"
+        radius = 11 if point.dwell_progress > 0 else 8
+        cv2.circle(preview, (px, py), radius + 2, _DARK, -1, cv2.LINE_AA)
+        cv2.circle(preview, (px, py), radius, color, -1, cv2.LINE_AA)
+        cv2.circle(preview, (px, py), radius, _WHITE, 2, cv2.LINE_AA)
+        _badge(preview, label, px, py - radius - 4, color)
 
     if pointer_norm is not None:
         px = round(pointer_norm[0] * (width - 1))

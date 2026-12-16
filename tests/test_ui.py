@@ -13,6 +13,12 @@ from PySide6.QtGui import QImage, QMouseEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from aeropointer.config import AppConfig, load_config
+from aeropointer.core.keyboard import (
+    FingerPoint,
+    KeyboardLanguage,
+    KeyboardPosition,
+    KeyboardSize,
+)
 from aeropointer.core.types import DragMode, Gesture, HandMode, HandSide, HoldAction, Trigger
 from aeropointer.runtime.controller import CalibrationProbe, RuntimeController, RuntimeSnapshot
 from aeropointer.ui import calibration as calibration_module
@@ -111,6 +117,14 @@ def test_main_window_builds_and_reacts_to_snapshots(
         assert window.shutdown_button.text() == "Cerrar app"
         assert window.shutdown_button.isEnabled() is True
         assert "por completo" in window.shutdown_button.toolTip()
+        assert window.keyboard_gesture_toggle.isChecked() is True
+        assert window.keyboard_button.text() == "Mostrar teclado"
+        assert window.keyboard_language_combo.currentData() == KeyboardLanguage.ES_ES.value
+        assert window.keyboard_size_combo.currentData() == KeyboardSize.STANDARD.value
+        assert window.keyboard_scale_slider.value() == 100
+        assert window.keyboard_opacity_slider.value() == 82
+        assert window.keyboard_dwell_slider.value() == 450
+        assert window._keyboard_overlay.isHidden()
         assert window._hud.isVisible() is True
         assert window.smoothing_slider.value() == 60
         assert window.smoothing_value.text() == "60"
@@ -123,7 +137,8 @@ def test_main_window_builds_and_reacts_to_snapshots(
         assert window.right_action_combo.currentData() == Trigger.TWO_FINGER_TAP.value
         assert window.drag_action_combo.currentData() == DragMode.PINCH.value
         assert window.drag_action_combo.isEnabled() is False
-        assert len(window._guide_rows) == 6
+        assert len(window._guide_rows) == 7
+        assert window._guide_rows[-2].title_label.text() == "Teclado"
         # Por defecto la guía indica cómo pausar desde los controles, no con señas.
         assert window._guide_rows[-1].title_label.text() == "Pausa"
         assert "Ctrl + Alt + Espacio" in window._guide_rows[-1].hint_label.text()
@@ -349,6 +364,109 @@ def test_main_window_pause_gestures_toggle_updates_config_and_guide(
         window._hud.close()
 
 
+def test_main_window_keyboard_controls_update_config_guide_and_overlay(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    config = AppConfig()
+    controller = RuntimeController(config, config_file=tmp_path / "config.json")
+    bridge = RuntimeBridge()
+    window = MainWindow(controller, bridge, config)
+    try:
+        live = RuntimeSnapshot(running=True, loading=False, simulated=True, hand_present=True)
+        window.on_snapshot(live)
+        qapp.processEvents()
+        assert window.keyboard_button.isEnabled() is True
+
+        window.keyboard_language_combo.setCurrentIndex(
+            window.keyboard_language_combo.findData(KeyboardLanguage.EN_US.value)
+        )
+        window.keyboard_size_combo.setCurrentIndex(
+            window.keyboard_size_combo.findData(KeyboardSize.COMPACT.value)
+        )
+        qapp.processEvents()
+        assert controller.config.keyboard.language is KeyboardLanguage.EN_US
+        assert controller.config.keyboard.size is KeyboardSize.COMPACT
+
+        window.keyboard_position_combo.setCurrentIndex(
+            window.keyboard_position_combo.findData(KeyboardPosition.CENTER.value)
+        )
+        qapp.processEvents()
+        assert controller.config.keyboard.position is KeyboardPosition.CENTER
+
+        window.keyboard_scale_slider.setValue(125)
+        window.keyboard_opacity_slider.setValue(64)
+        window.keyboard_dwell_slider.setValue(700)
+        window._commit_keyboard_sliders()
+        saved = load_config(tmp_path / "config.json").keyboard
+        assert saved.scale == 1.25
+        assert saved.opacity == 64
+        assert saved.dwell_ms == 700
+
+        window._keyboard_color_buttons[2].click()
+        qapp.processEvents()
+        assert controller.config.keyboard.accent == "#FF5CAA"
+        assert window.keyboard_color_label.text() == "#FF5CAA"
+
+        window.keyboard_lock_toggle.setChecked(True)
+        window.keyboard_trails_toggle.setChecked(False)
+        qapp.processEvents()
+        assert controller.config.keyboard.lock_position is True
+        assert controller.config.keyboard.show_trails is False
+
+        # El botón manual encola la apertura en el controlador.
+        window.keyboard_button.click()
+        qapp.processEvents()
+        assert list(controller._keyboard_ops) == ["toggle"]
+
+        # Con el teclado abierto, el overlay se muestra y guarda los puntos;
+        # al cerrarse vuelve a ocultarse.
+        point = FingerPoint(
+            side=HandSide.RIGHT,
+            finger="index",
+            camera_x=0.5,
+            camera_y=0.5,
+            screen_x=0.5,
+            screen_y=0.7,
+            key_id="char:a",
+            dwell_progress=0.4,
+        )
+        opened = replace(
+            live,
+            keyboard_open=True,
+            keyboard_rect=(0.19, 0.5, 0.62, 0.4),
+            finger_points=(point,),
+            keyboard_highlight="char:a",
+            keyboard_highlight_progress=0.4,
+        )
+        window.on_snapshot(opened)
+        qapp.processEvents()
+        assert not window._keyboard_overlay.isHidden()
+        assert window._keyboard_overlay._points == (point,)
+        assert window.keyboard_button.text() == "Ocultar teclado"
+
+        window.on_snapshot(live)
+        qapp.processEvents()
+        assert window._keyboard_overlay.isHidden()
+        assert window._keyboard_overlay._points == ()
+
+        # Desactivar el gesto retira la fila de la guía.
+        rows_before = len(window._guide_rows)
+        window.keyboard_gesture_toggle.setChecked(False)
+        qapp.processEvents()
+        assert controller.config.keyboard.gesture_enabled is False
+        assert len(window._guide_rows) == rows_before - 1
+
+        window.keyboard_reset_button.click()
+        qapp.processEvents()
+        assert controller.config.keyboard.gesture_enabled is True
+        assert controller.config.keyboard.scale == 1.0
+        assert len(window._guide_rows) == rows_before
+    finally:
+        window.shutdown()
+        window._hud.close()
+        window._keyboard_overlay.close()
+
+
 def test_real_toggle_requires_confirmation_and_requests_correct_mode(
     qapp: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -446,7 +564,7 @@ def test_main_window_actions_combos_update_config_and_guide(
         assert window.drag_action_combo.isEnabled() is True
         assert window.drag_action_combo.currentData() == DragMode.INDEX_HOLD.value
         assert window.drag_action_combo.findData(DragMode.PINCH.value) == -1
-        assert window.guide_layout.count() == 6
+        assert window.guide_layout.count() == 7
         assert "baja y sube" in window._guide_rows[1].hint_label.text().lower()
 
         # Cambiar el arrastre a ninguno elimina la fila de arrastre de la guía.
@@ -455,7 +573,7 @@ def test_main_window_actions_combos_update_config_and_guide(
         )
         qapp.processEvents()
         assert controller.config.actions.drag is DragMode.NONE
-        assert window.guide_layout.count() == 5
+        assert window.guide_layout.count() == 6
 
         # Elegir un disparador que ya usa el clic derecho los intercambia.
         window.left_action_combo.setCurrentIndex(

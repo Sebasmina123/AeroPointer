@@ -34,6 +34,7 @@ class VirtualMouseBackend(MouseBackend):
         self._buttons_down: set[Button] = set()
         self.history: deque[tuple[object, ...]] = deque(maxlen=history_size)
         self.move_count = 0
+        self.typed_text = ""
 
     def _clamp(self, x: int, y: int) -> tuple[int, int]:
         s = self._screen
@@ -74,6 +75,21 @@ class VirtualMouseBackend(MouseBackend):
     def scroll(self, dx: int, dy: int) -> None:
         with self._lock:
             self.history.append(("scroll", dx, dy))
+
+    def type_text(self, text: str) -> None:
+        with self._lock:
+            self.typed_text += text
+            self.history.append(("type", text))
+
+    def press_key(self, key: str) -> None:
+        with self._lock:
+            self.history.append(("key", key))
+            if key == "backspace" and self.typed_text:
+                self.typed_text = self.typed_text[:-1]
+            elif key == "enter":
+                self.typed_text += "\n"
+            elif key == "tab":
+                self.typed_text += "\t"
 
     def release_all(self) -> None:
         with self._lock:

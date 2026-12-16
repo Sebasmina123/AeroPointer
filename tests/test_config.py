@@ -13,6 +13,13 @@ from aeropointer.config import (
     save_config,
 )
 from aeropointer.core.gesture_engine import ActionBindings
+from aeropointer.core.keyboard import (
+    KeyboardLanguage,
+    KeyboardPosition,
+    KeyboardPressMode,
+    KeyboardSettings,
+    KeyboardSize,
+)
 from aeropointer.core.types import DragMode, HandMode, HandSide, Trigger
 
 
@@ -30,6 +37,7 @@ def test_defaults_are_safe() -> None:
     assert config.pointer.stabilization == 35
     assert config.gesture == GestureSettings()
     assert config.gesture.pause_with_gestures is False
+    assert config.keyboard == KeyboardSettings()
     assert config.actions == ActionBindings(
         left_click=Trigger.PINCH,
         right_click=Trigger.TWO_FINGER_TAP,
@@ -73,6 +81,56 @@ def test_save_and_load_round_trip(tmp_path: Path) -> None:
     assert not path.with_suffix(".json.tmp").exists()
 
 
+def test_keyboard_settings_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    keyboard = KeyboardSettings(
+        gesture_enabled=False,
+        language=KeyboardLanguage.EN_UK,
+        size=KeyboardSize.EXTENDED,
+        position=KeyboardPosition.TOP_RIGHT,
+        anchor_x=0.42,
+        anchor_y=0.08,
+        scale=1.25,
+        opacity=64,
+        accent="#ff5caa",
+        dwell_ms=700,
+        press_mode=KeyboardPressMode.PINCH,
+        lock_position=True,
+        show_trails=False,
+    )
+    save_config(AppConfig(keyboard=keyboard), path)
+    loaded = load_config(path)
+    assert loaded.keyboard == keyboard.sanitized()
+    assert loaded.keyboard.accent == "#FF5CAA"
+
+
+def test_v4_config_migrates_with_default_keyboard(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    raw = {
+        "schema_version": 4,
+        "show_hud": False,
+        "hand_mode": "two_hands",
+        "pointer_hand": "left",
+        "pointer": {"smoothing": 10, "stabilization": 90},
+        "gesture": {"scroll_gain": 24.0, "pause_with_gestures": True},
+        "actions": {
+            "left_click": "scissor",
+            "right_click": "vertical_tap",
+            "drag": "index_hold",
+        },
+        "keyboard": {"language": "en_us", "scale": 1.5},
+    }
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    loaded = load_config(path)
+    assert loaded.hand_mode is HandMode.TWO_HANDS
+    assert loaded.pointer_hand is HandSide.LEFT
+    assert loaded.pointer.smoothing == 10
+    assert loaded.gesture.scroll_gain == 24.0
+    assert loaded.gesture.pause_with_gestures is False
+    assert loaded.keyboard == KeyboardSettings()
+    assert loaded.actions.left_click is Trigger.SCISSOR
+
+
 def test_real_control_is_never_persisted_as_startup_mode(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     config = AppConfig(start_in_simulation=False)
@@ -94,7 +152,7 @@ def test_missing_or_corrupt_file_falls_back_to_defaults(tmp_path: Path) -> None:
 def test_out_of_range_and_wrong_types_are_sanitized(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     raw = {
-        "schema_version": 4,
+        "schema_version": 5,
         "show_hud": False,
         "hand_mode": "volar",
         "pointer_hand": 7,
@@ -119,6 +177,21 @@ def test_out_of_range_and_wrong_types_are_sanitized(tmp_path: Path) -> None:
             "left_click": "vertical_tap",
             "right_click": "vertical_tap",
             "drag": "pinch",
+        },
+        "keyboard": {
+            "gesture_enabled": "sí",
+            "language": "klingon",
+            "size": "gigante",
+            "position": "luna",
+            "anchor_x": 5,
+            "anchor_y": -2,
+            "scale": 99,
+            "opacity": 1,
+            "accent": "turquesa",
+            "dwell_ms": 10,
+            "press_mode": "magia",
+            "lock_position": "no",
+            "show_trails": 123,
         },
     }
     path.write_text(json.dumps(raw), encoding="utf-8")
@@ -145,6 +218,13 @@ def test_out_of_range_and_wrong_types_are_sanitized(tmp_path: Path) -> None:
     assert loaded.actions.left_click is Trigger.VERTICAL_TAP
     assert loaded.actions.right_click is Trigger.TWO_FINGER_TAP
     assert loaded.actions.drag is DragMode.INDEX_HOLD
+    assert loaded.keyboard == KeyboardSettings(
+        anchor_x=1.0,
+        anchor_y=0.0,
+        scale=1.6,
+        opacity=35,
+        dwell_ms=200,
+    )
 
 
 def test_scissor_action_round_trips(tmp_path: Path) -> None:
@@ -217,7 +297,7 @@ def test_old_config_gets_new_gesture_defaults_and_keeps_preferences(tmp_path: Pa
     # Al guardar de nuevo se escribe la versión actual del esquema.
     saved = save_config(loaded, path)
     saved_raw = json.loads(saved.read_text(encoding="utf-8"))
-    assert saved_raw["schema_version"] == 4
+    assert saved_raw["schema_version"] == 5
 
 
 def test_v2_config_migrates_with_single_hand_defaults(tmp_path: Path) -> None:
