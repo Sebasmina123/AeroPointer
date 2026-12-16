@@ -41,7 +41,7 @@ body:
     attributes:
       label: Versión de AeroPointer
       description: Salida de `uv run aeropointer --version`
-      placeholder: AeroPointer 0.1.0
+      placeholder: AeroPointer 0.1.1
     validations:
       required: true
   - type: textarea

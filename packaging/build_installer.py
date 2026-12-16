@@ -202,7 +202,7 @@ def build_installer(version: str) -> Path:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", help="Etiqueta esperada (p. ej. v0.1.0); se valida contra la versión")
+    parser.add_argument("--tag", help="Etiqueta esperada (p. ej. v0.1.1); se valida contra la versión")
     parser.add_argument("--skip-installer", action="store_true", help="Solo construir el ejecutable")
     parser.add_argument("--skip-smoke-test", action="store_true", help="No ejecutar --version")
     args = parser.parse_args()

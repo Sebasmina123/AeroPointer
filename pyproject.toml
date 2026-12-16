@@ -1,6 +1,6 @@
 [project]
 name = "aeropointer"
-version = "0.1.0"
+version = "0.1.1"
 description = "Controla el mouse de Windows con gestos de la mano frente a la cámara."
 readme = "README.md"
 license = "MIT"

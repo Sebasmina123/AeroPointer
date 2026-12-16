@@ -6,7 +6,7 @@
 
 #define MyAppName "AeroPointer"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.1.1"
 #endif
 #define MyAppPublisher "Sebasmina123"
 #define MyAppURL "https://github.com/Sebasmina123/AeroPointer"
