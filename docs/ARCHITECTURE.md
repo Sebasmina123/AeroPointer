@@ -198,6 +198,14 @@ Puntos clave:
 - **Presentación** (`presentation.py`): funciones puras que traducen `RuntimeSnapshot` a títulos, ayudas y tonos según el gesto, las acciones configuradas y el modo de manos (nombra la mano del puntero y la de acciones, avisa si falta una y antepone «Con la mano …» a las acciones en modo dos manos). En pausa, si `pause_with_gestures` está activado indica la palma mantenida (con la mano de acciones en modo dos manos); si no, indica que se reanude con **Reanudar**, la bandeja o `Ctrl + Alt + Espacio`, sin barra de sostenimiento. `region_text()` incluye el tamaño de la zona y avisa si es pequeña. Se prueban sin Qt.
 - **Accesibilidad de uso**: el atajo de emergencia aparece en el pie de la ventana, en el HUD y en el aviso de confirmación.
 
+## Instalador oficial y releases
+
+- La primera versión instalable sin Python se construye con **PyInstaller** en modo *onedir* + *windowed* (sin ventana de consola):
+  `uv run --with pyinstaller python packaging/build_installer.py` genera `dist/AeroPointer/AeroPointer.exe` con el icono de `packaging/aeropointer.ico` y la información de versión de `pyproject.toml`, y lo comprueba ejecutando `--version` (sin abrir la interfaz ni la cámara). `packaging/generate_icon.py` regenera el `.ico` desde `make_app_pixmap()` si cambia el dibujo del icono.
+- El instalador lo compila **Inno Setup 6** desde `packaging/AeroPointer.iss`: por usuario (`{localappdata}\Programs\AeroPointer`, sin administrador), en español o inglés según el sistema, con acceso en el menú Inicio y acceso opcional en el escritorio. Produce `dist/AeroPointer-Setup-<versión>.exe` y `dist/SHA256SUMS.txt`. La configuración y el modelo del usuario viven en `%LOCALAPPDATA%\AeroPointer` y **no se borran** al actualizar ni al desinstalar.
+- El workflow **`.github/workflows/release.yml`** construye y publica ese artefacto en la release de GitHub cuando se crea una etiqueta `vX.Y.Z` (exige que coincida con `version` de `pyproject.toml` y de `src/aeropointer/__init__.py`). También se puede lanzar a mano con `workflow_dispatch` indicando una etiqueta existente.
+- El instalador no lleva firma digital comercial: la primera ejecución puede mostrar el aviso de SmartScreen («Más información → Ejecutar de todas formas»).
+
 ## Pruebas
 
 | Archivo | Qué cubre |

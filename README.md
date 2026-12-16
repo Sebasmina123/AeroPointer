@@ -138,9 +138,15 @@ AeroPointer está pensado para usarse sin miedo en un equipo real:
 
 - Windows 10 u 11 (64 bits). La arquitectura está separada por plataformas para portarla en el futuro.
 - Una webcam.
-- [Python 3.12](https://www.python.org/downloads/) y [uv](https://docs.astral.sh/uv/) (recomendado).
+- Para compilar desde el código fuente: [Python 3.12](https://www.python.org/downloads/) y [uv](https://docs.astral.sh/uv/) (recomendado).
 
-### Con uv (recomendado)
+### Instalador oficial (recomendado)
+
+Descarga **AeroPointer-Setup-<versión>.exe** desde la [página de releases](https://github.com/Sebasmina123/AeroPointer/releases/latest) y ejecútalo: **no necesitas Python ni la terminal**. El instalador es por usuario (no pide administrador), crea el acceso en el menú Inicio (y en el Escritorio si marcas esa casilla) y se desinstala desde «Aplicaciones instaladas» de Windows. Tu configuración, el modelo ya descargado y los registros se conservan al actualizar o desinstalar.
+
+> El instalador no lleva firma digital comercial, así que Windows SmartScreen puede mostrar un aviso la primera vez: pulsa **Más información → Ejecutar de todas formas** si confías en la descarga. En la misma página de la release tienes `SHA256SUMS.txt` para verificar la integridad del archivo.
+
+### Desde el código fuente, con uv
 
 ```powershell
 git clone https://github.com/Sebasmina123/AeroPointer.git
@@ -170,7 +176,7 @@ aeropointer
 
 ## Uso
 
-1. **Abre la app**: `uv run aeropointer` (o el acceso directo que crees para `aeropointer.exe`).
+1. **Abre la app**: desde el menú Inicio o el acceso directo del escritorio si instalaste el instalador oficial; en desarrollo, con `uv run aeropointer`.
 2. **Colócate frente a la cámara**: con buena luz frontal y la mano a unos 40–80 cm. Verás tu mano en la vista previa con el esqueleto dibujado.
 3. **Prueba en simulación**: el indicador superior dirá «Simulación». La vista previa muestra el puntero virtual y la zona activa; el mouse real no se mueve.
 4. **Ajusta tu zona** (opcional pero muy recomendado): pulsa **Calibrar zona** y sigue las cuatro esquinas que propone el asistente, o pulsa **Editar zona** para colocar y redimensionar la zona manualmente con 8 tiradores, arrastrando toda la zona o escribiendo X1/X2/Y1/Y2 en %. Puedes hacerla tan pequeña como un 5 % por lado y situarla en cualquier parte de la vista (0–100 %). Cuanto más cómoda sea, menos tendrás que estirar el brazo.
