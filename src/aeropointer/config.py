@@ -35,7 +35,9 @@ APP_NAME = "AeroPointer"
 # v5: teclado en pantalla (idioma, tamaño, posición, color y opacidad). Las
 # configuraciones anteriores estrenan los valores por defecto del teclado y
 # conservan el resto de preferencias.
-SCHEMA_VERSION = 5
+# v6: escritura con un solo dedo (índice del puntero) y dictado por voz
+# (Vosk en local). Las anteriores estrenan ambos ajustes activados.
+SCHEMA_VERSION = 6
 
 # Límites de la zona activa. Ahora puede colocarse en cualquier parte del
 # encuadre y ser mucho más pequeña para reducir el recorrido de la mano.
@@ -216,6 +218,8 @@ def _config_to_dict(config: AppConfig) -> dict[str, Any]:
             "press_mode": config.keyboard.press_mode.value,
             "lock_position": config.keyboard.lock_position,
             "show_trails": config.keyboard.show_trails,
+            "single_finger": config.keyboard.single_finger,
+            "voice_enabled": config.keyboard.voice_enabled,
         },
     }
 
@@ -353,6 +357,12 @@ def _config_from_dict(raw: Any) -> AppConfig:
             show_trails=bool(kb.get("show_trails", default_kb.show_trails))
             if isinstance(kb.get("show_trails", default_kb.show_trails), bool)
             else default_kb.show_trails,
+            single_finger=bool(kb.get("single_finger", default_kb.single_finger))
+            if isinstance(kb.get("single_finger", default_kb.single_finger), bool)
+            else default_kb.single_finger,
+            voice_enabled=bool(kb.get("voice_enabled", default_kb.voice_enabled))
+            if isinstance(kb.get("voice_enabled", default_kb.voice_enabled), bool)
+            else default_kb.voice_enabled,
         ).sanitized()
 
     return config.sanitized()

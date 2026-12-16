@@ -61,6 +61,7 @@ class KeyboardOverlay(QWidget):
         self._highlight: str | None = None
         self._highlight_progress = 0.0
         self._summon_progress = 0.0
+        self._voice_state = "off"
         self._trails: dict[tuple[HandSide, str], deque[tuple[float, float]]] = {}
         self._drag_mode: str | None = None
         self._drag_offset = QPoint()
@@ -77,6 +78,7 @@ class KeyboardOverlay(QWidget):
         self._highlight = snapshot.keyboard_highlight
         self._highlight_progress = snapshot.keyboard_highlight_progress
         self._summon_progress = snapshot.keyboard_summon_progress
+        self._voice_state = snapshot.voice_state
         self._points = snapshot.finger_points if snapshot.keyboard_open else ()
 
         if not snapshot.keyboard_open:
@@ -187,7 +189,8 @@ class KeyboardOverlay(QWidget):
         painter.drawText(
             QRectF(16, 6, width - 180, 22),
             int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-            "⌨  AERO POINTER · TECLADO",
+            "⌨  AERO POINTER · TECLADO"
+            + ("  ·  🎙 ESCUCHANDO" if self._voice_state == "listening" else ""),
         )
         if self._summon_progress > 0:
             bar_x, bar_y, bar_w = width - 196.0, 15.0, 110.0

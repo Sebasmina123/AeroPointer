@@ -97,6 +97,8 @@ def test_keyboard_settings_round_trip(tmp_path: Path) -> None:
         press_mode=KeyboardPressMode.PINCH,
         lock_position=True,
         show_trails=False,
+        single_finger=False,
+        voice_enabled=False,
     )
     save_config(AppConfig(keyboard=keyboard), path)
     loaded = load_config(path)
@@ -152,7 +154,7 @@ def test_missing_or_corrupt_file_falls_back_to_defaults(tmp_path: Path) -> None:
 def test_out_of_range_and_wrong_types_are_sanitized(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     raw = {
-        "schema_version": 5,
+        "schema_version": 6,
         "show_hud": False,
         "hand_mode": "volar",
         "pointer_hand": 7,
@@ -297,7 +299,7 @@ def test_old_config_gets_new_gesture_defaults_and_keeps_preferences(tmp_path: Pa
     # Al guardar de nuevo se escribe la versión actual del esquema.
     saved = save_config(loaded, path)
     saved_raw = json.loads(saved.read_text(encoding="utf-8"))
-    assert saved_raw["schema_version"] == 5
+    assert saved_raw["schema_version"] == 6
 
 
 def test_v2_config_migrates_with_single_hand_defaults(tmp_path: Path) -> None:

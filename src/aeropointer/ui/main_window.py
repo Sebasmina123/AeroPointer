@@ -148,6 +148,7 @@ class MainWindow(QMainWindow):
         self._tray_pause_action: QAction | None = None
         self._tray_hud_action: QAction | None = None
         self._tray_keyboard_action: QAction | None = None
+        self._tray_voice_action: QAction | None = None
         self._syncing_keyboard = False
         self._tray_hint_shown = False
         self._quitting = False
@@ -521,6 +522,18 @@ class MainWindow(QMainWindow):
         self.keyboard_button.setToolTip("Mostrar u ocultar el teclado en pantalla al instante")
         kbd.addWidget(self.keyboard_button)
 
+        self.keyboard_voice_button = QPushButton("🎙 Escuchar")
+        self.keyboard_voice_button.setMinimumHeight(36)
+        self.keyboard_voice_button.setProperty("variant", "outline")
+        self.keyboard_voice_button.setToolTip(
+            "Escuchar por el micrófono y escribir lo que hables (reconocimiento en local)"
+        )
+        kbd.addWidget(self.keyboard_voice_button)
+        self.keyboard_voice_status = QLabel("Dictado por voz apagado")
+        self.keyboard_voice_status.setProperty("role", "small")
+        self.keyboard_voice_status.setWordWrap(True)
+        kbd.addWidget(self.keyboard_voice_status)
+
         self.keyboard_language_combo = QComboBox()
         self.keyboard_language_combo.addItem("Español (España)", KeyboardLanguage.ES_ES.value)
         self.keyboard_language_combo.addItem("Español (Latinoamérica)", KeyboardLanguage.ES_LATAM.value)
@@ -629,6 +642,16 @@ class MainWindow(QMainWindow):
             "Estelas de dedos", "Dibuja la trayectoria de cada punta en el teclado"
         )
         self.keyboard_trails_toggle.set_checked_silently(True)
+        self.keyboard_single_finger_toggle = _keyboard_toggle_row(
+            "Un solo dedo",
+            "Solo escribe el índice de la mano del puntero; el resto de dedos "
+            "solo muestran su punto y no pulsan teclas",
+        )
+        self.keyboard_voice_toggle = _keyboard_toggle_row(
+            "Dictado por voz",
+            "Permite escuchar con el micrófono y escribir lo que hables "
+            "(modelo en local; el audio no se guarda ni se envía)",
+        )
 
         self.keyboard_reset_button = QPushButton("Restablecer teclado")
         self.keyboard_reset_button.setProperty("variant", "ghost")
@@ -839,6 +862,11 @@ class MainWindow(QMainWindow):
         self.keyboard_color_button.clicked.connect(self._on_keyboard_custom_color)
         self.keyboard_lock_toggle.toggled.connect(self._on_keyboard_lock_toggled)
         self.keyboard_trails_toggle.toggled.connect(self._on_keyboard_trails_toggled)
+        self.keyboard_single_finger_toggle.toggled.connect(
+            self._on_keyboard_single_finger_toggled
+        )
+        self.keyboard_voice_toggle.toggled.connect(self._on_keyboard_voice_toggled)
+        self.keyboard_voice_button.clicked.connect(self._on_keyboard_voice_clicked)
         self.keyboard_reset_button.clicked.connect(self._on_keyboard_reset_clicked)
 
     def _sync_keyboard_controls(self) -> None:
@@ -875,6 +903,8 @@ class MainWindow(QMainWindow):
             self.keyboard_color_label.setText(kb.accent)
             self.keyboard_lock_toggle.set_checked_silently(kb.lock_position)
             self.keyboard_trails_toggle.set_checked_silently(kb.show_trails)
+            self.keyboard_single_finger_toggle.set_checked_silently(kb.single_finger)
+            self.keyboard_voice_toggle.set_checked_silently(kb.voice_enabled)
             self.keyboard_button.setText(
                 "Ocultar teclado" if self._snap.keyboard_open else "Mostrar teclado"
             )
@@ -990,6 +1020,22 @@ class MainWindow(QMainWindow):
             return
         self._apply_keyboard_settings(replace(self._config.keyboard, show_trails=checked))
 
+    def _on_keyboard_single_finger_toggled(self, checked: bool) -> None:
+        if self._syncing_keyboard:
+            return
+        self._apply_keyboard_settings(replace(self._config.keyboard, single_finger=checked))
+
+    def _on_keyboard_voice_toggled(self, checked: bool) -> None:
+        if self._syncing_keyboard:
+            return
+        self._apply_keyboard_settings(replace(self._config.keyboard, voice_enabled=checked))
+        if not checked:
+            self._controller.set_voice_listening(False)
+
+    def _on_keyboard_voice_clicked(self) -> None:
+        self._controller.toggle_voice()
+        self._refresh_timer.start(300)
+
     def _on_keyboard_reset_clicked(self) -> None:
         self._controller.reset_keyboard_settings()
         self._config = self._controller.config
@@ -1016,6 +1062,9 @@ class MainWindow(QMainWindow):
         self._tray_keyboard_action.setCheckable(True)
         self._tray_keyboard_action.setChecked(self._config.keyboard.gesture_enabled)
         self._tray_keyboard_action.triggered.connect(self._on_tray_keyboard_toggled)
+        self._tray_voice_action = menu.addAction("Dictado por voz")
+        self._tray_voice_action.setCheckable(True)
+        self._tray_voice_action.triggered.connect(self._on_tray_voice_toggled)
         menu.addSeparator()
         quit_action = menu.addAction("Salir")
         quit_action.triggered.connect(self._quit_app)
@@ -1037,6 +1086,10 @@ class MainWindow(QMainWindow):
 
     def _on_tray_keyboard_toggled(self, checked: bool) -> None:
         self._controller.set_keyboard_open(checked)
+        self._refresh_timer.start(300)
+
+    def _on_tray_voice_toggled(self, checked: bool) -> None:
+        self._controller.set_voice_listening(checked)
         self._refresh_timer.start(300)
 
     def _show_window(self) -> None:
@@ -1191,6 +1244,28 @@ class MainWindow(QMainWindow):
             "Ocultar teclado" if snapshot.keyboard_open else "Mostrar teclado"
         )
         self.keyboard_button.setEnabled(can_control)
+        if snapshot.voice_state == "listening":
+            self.keyboard_voice_button.setText("⏹ Detener escucha")
+            status = (
+                f"Escuchando: «{snapshot.voice_partial}»"
+                if snapshot.voice_partial
+                else (snapshot.voice_status or "Te escucho. Habla cerca del micrófono.")
+            )
+        elif snapshot.voice_state == "starting":
+            self.keyboard_voice_button.setText("Preparando…")
+            status = snapshot.voice_status or "Preparando el micrófono…"
+        elif snapshot.voice_state == "error":
+            self.keyboard_voice_button.setText("🎙 Reintentar escucha")
+            status = snapshot.voice_status or "El dictado por voz falló."
+        else:
+            self.keyboard_voice_button.setText("🎙 Escuchar")
+            status = "Dictado por voz apagado"
+        self.keyboard_voice_status.setText(status)
+        self.keyboard_voice_button.setEnabled(
+            can_control
+            and snapshot.keyboard.voice_enabled
+            and self._config.keyboard.voice_enabled
+        )
 
         # Métricas
         if snapshot.running:
@@ -1225,6 +1300,8 @@ class MainWindow(QMainWindow):
             self._tray_hud_action.setChecked(self.hud_toggle.isChecked())
         if self._tray_keyboard_action is not None:
             self._tray_keyboard_action.setChecked(snapshot.keyboard_open)
+        if self._tray_voice_action is not None:
+            self._tray_voice_action.setChecked(snapshot.voice_state == "listening")
 
         self._keyboard_overlay.update_snapshot(snapshot)
         self._hud.update_snapshot(snapshot)
@@ -1494,7 +1571,11 @@ class MainWindow(QMainWindow):
         )
         if self._config.keyboard.gesture_enabled:
             entries.append(
-                ("⌨️", "Teclado", "Dos puños durante 2 s para abrirlo o cerrarlo")
+                (
+                    "⌨️",
+                    "Teclado y voz",
+                    "Dos puños 2 s para el teclado · un dedo para escribir · 🎙 dictado por voz",
+                )
             )
         entries.append((pause_icon, pause_title, pause_hint))
         return entries

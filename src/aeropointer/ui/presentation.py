@@ -112,6 +112,18 @@ def gesture_display(snapshot: RuntimeSnapshot) -> DisplayInfo:
             snapshot.keyboard_summon_progress,
             "warning",
         )
+    if snapshot.voice_state == "listening":
+        hint = (
+            f"Te escucho: «{snapshot.voice_partial}»"
+            if snapshot.voice_partial
+            else (snapshot.voice_status or "Habla cerca del micrófono.")
+        )
+        return DisplayInfo("Escuchando", hint)
+    if snapshot.voice_state in {"starting", "error"}:
+        return DisplayInfo(
+            "Dictado por voz",
+            snapshot.voice_status or "Preparando el micrófono…",
+        )
     if snapshot.hold_action is HoldAction.PAUSE:
         hold_text = (
             f"Mantén el puño con la mano {action_side} para pausar"

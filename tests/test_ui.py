@@ -124,6 +124,9 @@ def test_main_window_builds_and_reacts_to_snapshots(
         assert window.keyboard_scale_slider.value() == 100
         assert window.keyboard_opacity_slider.value() == 82
         assert window.keyboard_dwell_slider.value() == 450
+        assert window.keyboard_single_finger_toggle.isChecked() is True
+        assert window.keyboard_voice_toggle.isChecked() is True
+        assert window.keyboard_voice_button.text() == "🎙 Escuchar"
         assert window._keyboard_overlay.isHidden()
         assert window._hud.isVisible() is True
         assert window.smoothing_slider.value() == 60
@@ -138,7 +141,7 @@ def test_main_window_builds_and_reacts_to_snapshots(
         assert window.drag_action_combo.currentData() == DragMode.PINCH.value
         assert window.drag_action_combo.isEnabled() is False
         assert len(window._guide_rows) == 7
-        assert window._guide_rows[-2].title_label.text() == "Teclado"
+        assert window._guide_rows[-2].title_label.text() == "Teclado y voz"
         # Por defecto la guía indica cómo pausar desde los controles, no con señas.
         assert window._guide_rows[-1].title_label.text() == "Pausa"
         assert "Ctrl + Alt + Espacio" in window._guide_rows[-1].hint_label.text()
@@ -409,9 +412,11 @@ def test_main_window_keyboard_controls_update_config_guide_and_overlay(
 
         window.keyboard_lock_toggle.setChecked(True)
         window.keyboard_trails_toggle.setChecked(False)
+        window.keyboard_single_finger_toggle.setChecked(False)
         qapp.processEvents()
         assert controller.config.keyboard.lock_position is True
         assert controller.config.keyboard.show_trails is False
+        assert controller.config.keyboard.single_finger is False
 
         # El botón manual encola la apertura en el controlador.
         window.keyboard_button.click()
@@ -456,9 +461,18 @@ def test_main_window_keyboard_controls_update_config_guide_and_overlay(
         assert controller.config.keyboard.gesture_enabled is False
         assert len(window._guide_rows) == rows_before - 1
 
+        window.keyboard_voice_toggle.setChecked(False)
+        qapp.processEvents()
+        assert controller.config.keyboard.voice_enabled is False
+        window.on_snapshot(live)
+        qapp.processEvents()
+        assert window.keyboard_voice_button.isEnabled() is False
+
         window.keyboard_reset_button.click()
         qapp.processEvents()
         assert controller.config.keyboard.gesture_enabled is True
+        assert controller.config.keyboard.single_finger is True
+        assert controller.config.keyboard.voice_enabled is True
         assert controller.config.keyboard.scale == 1.0
         assert len(window._guide_rows) == rows_before
     finally:

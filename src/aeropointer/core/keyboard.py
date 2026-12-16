@@ -151,6 +151,8 @@ class KeyboardSettings:
     press_mode: KeyboardPressMode = KeyboardPressMode.DWELL
     lock_position: bool = False
     show_trails: bool = True
+    single_finger: bool = True
+    voice_enabled: bool = True
 
     def sanitized(self) -> KeyboardSettings:
         language = (
@@ -195,6 +197,8 @@ class KeyboardSettings:
             press_mode=press_mode,
             lock_position=bool(self.lock_position),
             show_trails=bool(self.show_trails),
+            single_finger=bool(self.single_finger),
+            voice_enabled=bool(self.voice_enabled),
         )
 
 
@@ -576,6 +580,7 @@ class KeyboardEngine:
         *,
         active_region: tuple[float, float, float, float],
         keyboard_rect: tuple[float, float, float, float],
+        active_side: HandSide | None = None,
     ) -> KeyboardResult:
         by_side = self._by_side(observations)
         left = by_side.get(HandSide.LEFT)
@@ -631,11 +636,22 @@ class KeyboardEngine:
                         key = layout.hit_test(u, v)
                     finger_id = (side, finger)
                     progress = 0.0
-                    can_press = (
-                        finger in _PRESSABLE_FINGERS
-                        and not both_fists
-                        and geom.finger_extended(finger)
-                    )
+                    if self._settings.single_finger:
+                        # Un solo dedo escribe: el índice de la mano del puntero.
+                        # El resto de puntas se dibujan, pero no pulsan teclas.
+                        can_press = (
+                            finger == "index"
+                            and active_side is not None
+                            and side is active_side
+                            and not both_fists
+                            and geom.finger_extended(finger)
+                        )
+                    else:
+                        can_press = (
+                            finger in _PRESSABLE_FINGERS
+                            and not both_fists
+                            and geom.finger_extended(finger)
+                        )
                     if key is not None and can_press:
                         if self._settings.press_mode is KeyboardPressMode.PINCH:
                             progress = self._update_pinch_press(
@@ -647,7 +663,9 @@ class KeyboardEngine:
                             )
                     else:
                         self._dwell.pop(finger_id, None)
-                    if (key is not None and progress > highlight_progress) or (highlighted is None and key is not None and finger in _PRESSABLE_FINGERS):
+                    if can_press and key is not None and (
+                        highlighted is None or progress > highlight_progress
+                    ):
                         highlighted = key.id
                         highlight_progress = progress
                     points.append(

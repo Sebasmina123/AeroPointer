@@ -218,6 +218,18 @@ def test_gesture_display_keyboard_states() -> None:
     assert summoning.title == "Teclado en pantalla"
     assert "dos puños" in (summoning.hold_text or "")
 
+    listening = gesture_display(
+        snap(voice_state="listening", voice_partial="hola", hand_present=False)
+    )
+    assert listening.title == "Escuchando"
+    assert "hola" in listening.hint
+
+    starting = gesture_display(
+        snap(voice_state="starting", voice_status="Descargando modelo de voz… 50 %")
+    )
+    assert starting.title == "Dictado por voz"
+    assert "50 %" in starting.hint
+
 
 # ------------------------------------------------------------------- overlay
 def test_render_preview_shape_and_overlay_changes_pixels() -> None:

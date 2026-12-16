@@ -592,6 +592,10 @@ def test_controller_keyboard_manual_dwell_and_two_fist_gesture(
         assert wait_until(lambda: len(h.controller.latest_snapshot().finger_points) == 5)
         assert wait_until(lambda: backend.typed_text == "a")
 
+        # El dictado por voz entrega el texto reconocido al mismo backend.
+        h.controller._on_voice_text("hola")
+        assert backend.typed_text == "ahola "
+
         h.controller.set_keyboard_open(False)
         assert wait_until(lambda: not h.controller.latest_snapshot().keyboard_open)
         assert h.controller.latest_snapshot().finger_points == ()

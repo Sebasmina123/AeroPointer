@@ -30,6 +30,7 @@ from aeropointer.config import (
 from aeropointer.core.gesture_engine import (
     ActionBindings,
     GestureRouter,
+    observation_side,
     route_observations,
 )
 from aeropointer.core.keyboard import (
@@ -61,6 +62,7 @@ from aeropointer.platform.base import MouseBackend
 from aeropointer.platform.factory import create_backend, create_emergency_hotkey
 from aeropointer.platform.hotkey import HotkeyPoller
 from aeropointer.runtime.pointer import ActiveRegion, PointerMapper, PointerOutput
+from aeropointer.runtime.voice import VoiceListener, voice_code
 from aeropointer.vision.camera import CameraError, CameraStream
 from aeropointer.vision.detector import DetectorError, MediaPipeHandDetector
 from aeropointer.vision.model import ModelError, ensure_model
@@ -127,6 +129,9 @@ class RuntimeSnapshot:
     keyboard_layer: KeyboardLayer = KeyboardLayer.LETTERS
     keyboard_shifted: bool = False
     keyboard_caps: bool = False
+    voice_state: str = "off"  # off | starting | listening | error
+    voice_partial: str = ""
+    voice_status: str = ""
 
     @property
     def mode(self) -> str:
@@ -194,6 +199,11 @@ class RuntimeController:
             keyboard=self._config.keyboard,
         )
         self._last_progress_emit = 0.0
+        self._voice = VoiceListener(
+            on_text=self._on_voice_text,
+            on_partial=self._on_voice_partial,
+            on_state=self._on_voice_state,
+        )
 
     # ------------------------------------------------------------- propiedades
     @property
@@ -227,6 +237,7 @@ class RuntimeController:
             self._hotkey.start()
 
     def stop(self, timeout: float = 4.0) -> None:
+        self._voice.stop(flush=False)
         self._stop.set()
         thread = self._thread
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
@@ -365,6 +376,47 @@ class RuntimeController:
             ops = list(self._keyboard_ops)
             self._keyboard_ops.clear()
             return ops
+
+    # ------------------------------------------------------------- dictado por voz
+    def set_voice_listening(self, enabled: bool) -> None:
+        code = voice_code(self.config.keyboard.language)
+        if enabled:
+            if self.config.keyboard.voice_enabled:
+                self._voice.start(code)
+        else:
+            self._voice.stop()
+
+    def toggle_voice(self) -> None:
+        keyboard = self.config.keyboard
+        if not keyboard.voice_enabled:
+            return
+        self._voice.toggle(voice_code(keyboard.language))
+
+    def _publish_voice_snapshot(self) -> None:
+        snap = replace(
+            self.latest_snapshot(),
+            voice_state=self._voice.state,
+            voice_partial=self._voice.partial,
+            voice_status=self._voice.message,
+        )
+        self._publish(snap)
+
+    def _on_voice_state(self, _state: str, _message: str) -> None:
+        self._publish_voice_snapshot()
+
+    def _on_voice_partial(self, _partial: str) -> None:
+        self._publish_voice_snapshot()
+
+    def _on_voice_text(self, text: str) -> None:
+        clean = text.strip()
+        if not clean:
+            return
+        with self._lock:
+            output = self._output
+        if output is None:
+            return
+        suffix = "" if clean[-1] in " \t\n.,;:!?¡¿" else " "
+        output.type_text(clean + suffix)
 
     def set_active_region(self, region: ActiveRegion) -> None:
         config = self.config
@@ -554,8 +606,9 @@ class RuntimeController:
                     for op in pause_ops:
                         self._apply_pause_op(op, engine, output, mapper, now)
                     if pause_ops:
-                        # Pausar detiene también el teclado por seguridad.
+                        # Pausar detiene también el teclado y el dictado por seguridad.
                         keyboard_engine.close()
+                        self._voice.stop(flush=False)
                 else:
                     self._drain_pause_ops()
 
@@ -581,6 +634,7 @@ class RuntimeController:
                     calib_was_paused = engine.paused
                     engine.force_pause(now)
                     keyboard_engine.close()
+                    self._voice.stop(flush=False)
                     output.release_all()
                     mapper.reset()
                 if not calibrating and was_calibrating and not calib_was_paused:
@@ -596,7 +650,15 @@ class RuntimeController:
                     previous_hands = (engine.mode, engine.pointer_hand)
                     engine.set_settings(new_cfg.gesture)
                     engine.set_actions(new_cfg.actions)
+                    previous_keyboard = keyboard_engine.settings
                     keyboard_engine.set_settings(new_cfg.keyboard)
+                    if not new_cfg.keyboard.voice_enabled:
+                        self._voice.stop(flush=False)
+                    elif (
+                        previous_keyboard.language is not new_cfg.keyboard.language
+                        and self._voice.is_listening
+                    ):
+                        self._voice.start(voice_code(new_cfg.keyboard.language))
                     if previous_hands != (new_cfg.hand_mode, new_cfg.pointer_hand):
                         release_commands = engine.set_mode(
                             new_cfg.hand_mode, new_cfg.pointer_hand, now
@@ -683,11 +745,18 @@ class RuntimeController:
                         caps=keyboard_engine.caps,
                     )
                 else:
+                    if hand_mode is HandMode.TWO_HANDS:
+                        active_side = pointer_hand
+                    elif pointer_obs is not None:
+                        active_side = observation_side(pointer_obs) or pointer_hand
+                    else:
+                        active_side = pointer_hand
                     kb_result = keyboard_engine.process(
                         observations,
                         now,
                         active_region=current_region,
                         keyboard_rect=kb_rect,
+                        active_side=active_side,
                     )
 
                 for text in kb_result.texts:
@@ -765,6 +834,9 @@ class RuntimeController:
                     keyboard_layer=kb_result.layer,
                     keyboard_shifted=kb_result.shifted,
                     keyboard_caps=kb_result.caps,
+                    voice_state=self._voice.state,
+                    voice_partial=self._voice.partial,
+                    voice_status=self._voice.message,
                 )
                 with self._lock:
                     self._snapshot = snapshot
@@ -860,6 +932,7 @@ class RuntimeController:
             final_error = f"Error inesperado: {exc}"
             logger.exception("Error inesperado en el hilo de trabajo")
         finally:
+            self._voice.stop(flush=False)
             with self._lock:
                 self._output = None
             if output is not None:
@@ -914,6 +987,9 @@ class RuntimeController:
                 finger_points=(),
                 keyboard_highlight=None,
                 keyboard_highlight_progress=0.0,
+                voice_state="off",
+                voice_partial="",
+                voice_status="",
             )
             self._publish(final)
 

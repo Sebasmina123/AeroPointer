@@ -45,12 +45,13 @@ def fist(side: HandSide) -> SyntheticHand:
     return SyntheticHand(pose="fist", cx=0.3 if side is HandSide.LEFT else 0.7, handedness=side)
 
 
-def process(engine: KeyboardEngine, hands, now: float):
+def process(engine: KeyboardEngine, hands, now: float, *, active_side=HandSide.RIGHT):
     return engine.process(
         tuple(hand.observation() for hand in hands),
         now,
         active_region=REGION,
         keyboard_rect=FULL_RECT,
+        active_side=active_side,
     )
 
 
@@ -222,9 +223,31 @@ def test_pinch_press_mode_types_on_pinch() -> None:
     )
     engine.set_open(True)
     pinched = (hand_at(HandSide.LEFT, 0.14, 0.5, pinch_ratio=0.1),)  # 's'
-    result = process(engine, pinched, 0.0)
+    result = process(engine, pinched, 0.0, active_side=HandSide.LEFT)
     assert result.texts == ("s",)
     assert process(engine, pinched, 0.10).texts == ()
+
+
+def test_single_finger_mode_only_pointer_index_presses() -> None:
+    engine = KeyboardEngine(KeyboardSettings(dwell_ms=250))
+    engine.set_open(True)
+
+    # El índice de la otra mano y el dedo medio (aunque estén extendidos)
+    # muestran su punto, pero no escriben ni resaltan teclas.
+    other_index = (hand_at(HandSide.LEFT, 0.045, 0.5, pose="palm"),)
+    process(engine, other_index, 0.0, active_side=HandSide.RIGHT)
+    result = process(engine, other_index, 0.50, active_side=HandSide.RIGHT)
+    assert result.texts == ()
+    assert result.highlighted_key_id is None
+    assert len(result.finger_points) == 5
+
+    # Con el modo desactivado, índice y medio de ambas manos vuelven a pulsar.
+    engine2 = KeyboardEngine(KeyboardSettings(dwell_ms=250, single_finger=False))
+    engine2.set_open(True)
+    palm = (hand_at(HandSide.LEFT, 0.045, 0.5, pose="palm"),)
+    process(engine2, palm, 0.0, active_side=HandSide.RIGHT)
+    result = process(engine2, palm, 0.50, active_side=HandSide.RIGHT)
+    assert result.texts == ("a", "a")  # índice y dedo medio extendidos
 
 
 def test_both_fists_suppress_key_presses() -> None:
