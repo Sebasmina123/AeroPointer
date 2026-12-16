@@ -761,8 +761,24 @@ class RuntimeController:
 
                 for text in kb_result.texts:
                     output.type_text(text)
+                closed_by_gesture = False
                 for special in kb_result.specials:
-                    output.press_key(special)
+                    if special == "voice_toggle":
+                        # Mini botón de micrófono del teclado pulsado con el dedo.
+                        self.toggle_voice()
+                    elif special == "keyboard_close":
+                        keyboard_engine.set_open(False)
+                        closed_by_gesture = True
+                    else:
+                        output.press_key(special)
+                if closed_by_gesture:
+                    kb_result = replace(
+                        kb_result,
+                        open=False,
+                        finger_points=(),
+                        highlighted_key_id=None,
+                        highlight_progress=0.0,
+                    )
 
                 if calibrating:
                     result = EngineResult(

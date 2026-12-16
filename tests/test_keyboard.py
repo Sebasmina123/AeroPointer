@@ -210,7 +210,7 @@ def test_shift_is_one_shot_and_layer_toggle_works() -> None:
 def test_backspace_repeats_while_holding() -> None:
     engine = KeyboardEngine(KeyboardSettings(dwell_ms=300))
     engine.set_open(True)
-    hand = (hand_at(HandSide.RIGHT, 0.94, 0.1),)  # ⌫ de la fila de números
+    hand = (hand_at(HandSide.RIGHT, 0.94, 0.226),)  # ⌫ de la fila de números
     process(engine, hand, 0.0)
     assert process(engine, hand, 0.30).specials == ("backspace",)
     assert process(engine, hand, 0.40).specials == ()
@@ -247,7 +247,33 @@ def test_single_finger_mode_only_pointer_index_presses() -> None:
     palm = (hand_at(HandSide.LEFT, 0.045, 0.5, pose="palm"),)
     process(engine2, palm, 0.0, active_side=HandSide.RIGHT)
     result = process(engine2, palm, 0.50, active_side=HandSide.RIGHT)
-    assert result.texts == ("a", "a")  # índice y dedo medio extendidos
+    assert result.texts == ("a", "q")  # índice y dedo medio extendidos
+
+
+def test_title_bar_voice_and_close_keys_by_dwell() -> None:
+    engine = KeyboardEngine(KeyboardSettings(dwell_ms=250))
+    engine.set_open(True)
+
+    # Centro de la barra (fuera de los botones): sin tecla.
+    title = (hand_at(HandSide.RIGHT, 0.5, 0.07),)
+    process(engine, title, 0.0)
+    result = process(engine, title, 0.50)
+    assert result.texts == ()
+    assert result.specials == ()
+    assert result.highlighted_key_id is None
+
+    # Mini botón de micrófono: permanencia con el dedo activo lo pulsa.
+    mic = (hand_at(HandSide.RIGHT, 0.85, 0.07),)
+    process(engine, mic, 0.60)
+    result = process(engine, mic, 0.85)
+    assert result.specials == ("voice_toggle",)
+    assert result.highlighted_key_id == "special:voice"
+
+    # Boton de cierre de la barra: cierra el teclado.
+    close = (hand_at(HandSide.RIGHT, 0.97, 0.07),)
+    process(engine, close, 0.90)
+    result = process(engine, close, 1.15)
+    assert result.specials == ("keyboard_close",)
 
 
 def test_both_fists_suppress_key_presses() -> None:

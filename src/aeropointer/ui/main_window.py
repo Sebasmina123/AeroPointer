@@ -164,6 +164,9 @@ class MainWindow(QMainWindow):
         self._keyboard_overlay = KeyboardOverlay()
         self._keyboard_overlay.geometry_changed.connect(self._on_keyboard_geometry_changed)
         self._keyboard_overlay.close_requested.connect(self._on_keyboard_close_requested)
+        self._keyboard_overlay.voice_toggle_requested.connect(
+            self._on_keyboard_voice_toggle_requested
+        )
 
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
@@ -932,6 +935,11 @@ class MainWindow(QMainWindow):
 
     def _on_keyboard_close_requested(self) -> None:
         self._controller.set_keyboard_open(False)
+        self._refresh_timer.start(300)
+
+    def _on_keyboard_voice_toggle_requested(self) -> None:
+        # Clic en el mini botón de micrófono del propio teclado (mouse real).
+        self._controller.toggle_voice()
         self._refresh_timer.start(300)
 
     def _on_keyboard_geometry_changed(self, anchor_x: float, anchor_y: float, scale: float) -> None:

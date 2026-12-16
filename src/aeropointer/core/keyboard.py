@@ -22,6 +22,12 @@ from aeropointer.core.types import HandObservation, HandSide
 
 SUMMON_SECONDS = 2.0
 DEFAULT_ACCENT = "#38D6BE"
+# Fracción superior del teclado reservada a la barra de título (micrófono y
+# cierre). El overlay dibuja las teclas justo debajo de esta fracción y el
+# motor hace el hit-test sobre el resto, así ambos coinciden siempre.
+KEYBOARD_TITLE_FRACTION = 0.14
+VOICE_KEY_ID = "special:voice"
+CLOSE_KEY_ID = "special:keyboard_close"
 _PRESSABLE_FINGERS = ("index", "middle")
 _PINCH_PRESS_RATIO = 0.30
 
@@ -97,6 +103,20 @@ class KeySpec:
     text: str | None = None
     special: str | None = None
     weight: float = 1.0
+
+
+VOICE_KEY = KeySpec(
+    id=VOICE_KEY_ID,
+    label="🎙",
+    kind=KeyKind.SPECIAL,
+    special="voice_toggle",
+)
+CLOSE_KEY = KeySpec(
+    id=CLOSE_KEY_ID,
+    label="×",
+    kind=KeyKind.SPECIAL,
+    special="keyboard_close",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,11 +240,15 @@ def keyboard_rect_norm(
     """Rectángulo normalizado (x, y, ancho, alto) del teclado en pantalla."""
     clean = settings.sanitized()
     aspect = screen_aspect if screen_aspect > 0 else 16 / 9
+    lay_aspect = max(layout_aspect, 0.1)
     width = clamp(base_width_fraction(clean.size) * clean.scale, 0.25, 0.96)
-    height = width * aspect / max(layout_aspect, 0.1)
+    # La altura total incluye la barra de título; las teclas ocupan el resto.
+    keys_height = width * aspect / lay_aspect
+    height = keys_height / (1.0 - KEYBOARD_TITLE_FRACTION)
     if height > 0.92:
         height = 0.92
-        width = height * max(layout_aspect, 0.1) / aspect
+        keys_height = height * (1.0 - KEYBOARD_TITLE_FRACTION)
+        width = keys_height * lay_aspect / aspect
     x = clamp(clean.anchor_x, 0.0, max(1.0 - width, 0.0))
     y = clamp(clean.anchor_y, 0.0, max(1.0 - height, 0.0))
     return x, y, width, height
@@ -633,7 +657,17 @@ class KeyboardEngine:
                     if rect_w > 0 and rect_h > 0:
                         u = (screen_x - rect_x) / rect_w
                         v = (screen_y - rect_y) / rect_h
-                        key = layout.hit_test(u, v)
+                        if 0.0 <= u < 1.0 and 0.0 <= v < KEYBOARD_TITLE_FRACTION:
+                            # Barra superior: microfono (voz) y cierre (x) a la derecha.
+                            if u >= 0.94:
+                                key = CLOSE_KEY
+                            elif u >= 0.76:
+                                key = VOICE_KEY
+                        elif 0.0 <= u < 1.0 and v < 1.0:
+                            keys_v = (v - KEYBOARD_TITLE_FRACTION) / (
+                                1.0 - KEYBOARD_TITLE_FRACTION
+                            )
+                            key = layout.hit_test(u, keys_v)
                     finger_id = (side, finger)
                     progress = 0.0
                     if self._settings.single_finger:

@@ -368,7 +368,7 @@ def test_main_window_pause_gestures_toggle_updates_config_and_guide(
 
 
 def test_main_window_keyboard_controls_update_config_guide_and_overlay(
-    qapp: QApplication, tmp_path: Path
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     config = AppConfig()
     controller = RuntimeController(config, config_file=tmp_path / "config.json")
@@ -448,6 +448,18 @@ def test_main_window_keyboard_controls_update_config_guide_and_overlay(
         assert not window._keyboard_overlay.isHidden()
         assert window._keyboard_overlay._points == (point,)
         assert window.keyboard_button.text() == "Ocultar teclado"
+
+        # El mini botón de micrófono del overlay se pulsa con el mouse real.
+        voice_calls: list[str] = []
+        monkeypatch.setattr(
+            controller, "toggle_voice", lambda: voice_calls.append("toggle")
+        )
+        mic_center = window._keyboard_overlay._mic_rect().center()
+        window._keyboard_overlay.mousePressEvent(
+            _mouse_event(QEvent.Type.MouseButtonPress, mic_center)
+        )
+        qapp.processEvents()
+        assert voice_calls == ["toggle"]
 
         window.on_snapshot(live)
         qapp.processEvents()

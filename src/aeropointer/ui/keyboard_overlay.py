@@ -18,6 +18,8 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from aeropointer.core.keyboard import (
     FINGER_COLORS,
+    KEYBOARD_TITLE_FRACTION,
+    VOICE_KEY_ID,
     FingerPoint,
     KeyboardLayer,
     KeyboardSettings,
@@ -28,7 +30,6 @@ from aeropointer.core.keyboard import (
 from aeropointer.core.types import HandSide
 from aeropointer.runtime.controller import RuntimeSnapshot
 
-_TITLE_H = 34.0
 _MIN_W = 320
 _MIN_H = 190
 
@@ -38,6 +39,7 @@ class KeyboardOverlay(QWidget):
 
     geometry_changed = Signal(float, float, float)  # anchor_x, anchor_y, scale
     close_requested = Signal()
+    voice_toggle_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__(
@@ -132,32 +134,48 @@ class KeyboardOverlay(QWidget):
             self._trails.clear()
 
     # ------------------------------------------------------------------- dibujo
+    def _title_h(self) -> float:
+        return self.height() * KEYBOARD_TITLE_FRACTION
+
     def _key_rects(self) -> list[tuple[KeySpec, QRectF]]:
         layout = build_layout(
             self._settings.language, self._settings.size, self._layer, self._shifted
         )
-        margin = 12.0
-        gap = 6.0
-        top = _TITLE_H + 8.0
-        bottom = self.height() - 12.0
+        # Las celdas ocupan toda la zona bajo la barra (sin márgenes), igual
+        # que el hit-test del motor; cada tecla se dibuja insetada 3 px.
+        top = self._title_h()
         rows = layout.rows
-        row_h = (bottom - top - gap * (len(rows) - 1)) / max(len(rows), 1)
+        row_h = (self.height() - top) / max(len(rows), 1)
         rects: list[tuple[KeySpec, QRectF]] = []
         for row_index, row in enumerate(rows):
             total = sum(key.weight for key in row)
-            x = margin
-            y = top + row_index * (row_h + gap)
-            available = self.width() - 2 * margin
+            x = 0.0
+            y = top + row_index * row_h
             for key in row:
-                key_w = available * key.weight / total - gap * (key.weight / total)
-                # El reparto por pesos deja huecos entre teclas: se descuenta
-                # el espacio proporcional para que la suma llene la fila.
-                rects.append((key, QRectF(x, y, max(key_w, 4.0), row_h)))
-                x += available * key.weight / total
+                cell_w = self.width() * key.weight / total
+                rects.append(
+                    (
+                        key,
+                        QRectF(
+                            x + 3.0,
+                            y + 3.0,
+                            max(cell_w - 6.0, 4.0),
+                            max(row_h - 6.0, 4.0),
+                        ),
+                    )
+                )
+                x += cell_w
         return rects
 
+    def _mic_rect(self) -> QRectF:
+        return QRectF(
+            self.width() * 0.76, 4.0, self.width() * 0.16, max(self._title_h() - 8.0, 14.0)
+        )
+
     def _close_rect(self) -> QRectF:
-        return QRectF(self.width() - 36.0, 5.0, 26.0, 24.0)
+        return QRectF(
+            self.width() * 0.94, 4.0, self.width() * 0.05, max(self._title_h() - 8.0, 14.0)
+        )
 
     def _to_local(self, screen_x: float, screen_y: float) -> tuple[float, float]:
         x_n, y_n, w_n, h_n = self._rect_norm
@@ -181,25 +199,56 @@ class KeyboardOverlay(QWidget):
         painter.drawRoundedRect(QRectF(0.5, 0.5, width - 1, height - 1), 18.0, 18.0)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 26))
-        painter.drawRoundedRect(QRectF(0.5, 0.5, width - 1, _TITLE_H + 10), 18.0, 18.0)
+        title_h = self._title_h()
+        painter.drawRoundedRect(QRectF(0.5, 0.5, width - 1, title_h + 10), 18.0, 18.0)
 
-        # Barra superior: título, progreso de cierre y botón de cerrar.
+        # Barra superior: título, progreso de cierre, micrófono y cerrar.
         painter.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
         painter.setPen(QColor("#EAF6FF"))
         painter.drawText(
-            QRectF(16, 6, width - 180, 22),
+            QRectF(16, 6, width * 0.52, max(title_h - 12.0, 14.0)),
             int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-            "⌨  AERO POINTER · TECLADO"
-            + ("  ·  🎙 ESCUCHANDO" if self._voice_state == "listening" else ""),
+            "⌨  AERO POINTER · TECLADO",
         )
         if self._summon_progress > 0:
-            bar_x, bar_y, bar_w = width - 196.0, 15.0, 110.0
+            bar_x, bar_y, bar_w = width * 0.55, title_h * 0.45, width * 0.18
             painter.setBrush(QColor(255, 255, 255, 28))
             painter.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, 6.0), 3.0, 3.0)
             painter.setBrush(accent)
             painter.drawRoundedRect(
                 QRectF(bar_x, bar_y, bar_w * self._summon_progress, 6.0), 3.0, 3.0
             )
+
+        # Mini botón de dictado por voz (clic con mouse real o con el dedo).
+        mic_rect = self._mic_rect()
+        voice_active = self._voice_state == "listening"
+        voice_hovered = self._highlight == VOICE_KEY_ID
+        mic_alpha = 170 if voice_active else 110 if voice_hovered else 46
+        painter.setPen(
+            QPen(
+                QColor(accent.red(), accent.green(), accent.blue(), 230 if voice_active else 150),
+                1.4,
+            )
+        )
+        painter.setBrush(
+            QColor(accent.red(), accent.green(), accent.blue(), mic_alpha)
+            if self._settings.voice_enabled
+            else QColor(255, 255, 255, 14)
+        )
+        painter.drawRoundedRect(mic_rect, 9.0, 9.0)
+        painter.setPen(QColor("#04150F") if voice_active else QColor("#EAF6FF"))
+        painter.setFont(QFont("Segoe UI", 11, QFont.Weight.Bold))
+        mic_label = (
+            "⏹"
+            if voice_active
+            else "…"
+            if self._voice_state == "starting"
+            else "🎙"
+            if self._voice_state != "error"
+            else "🎙!"
+        )
+        painter.drawText(mic_rect, int(Qt.AlignmentFlag.AlignCenter), mic_label)
+
         close_rect = self._close_rect()
         painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 180), 1.2))
         painter.setBrush(QColor(255, 255, 255, 18))
@@ -285,19 +334,28 @@ class KeyboardOverlay(QWidget):
 
     # ------------------------------------------------------------------- ratón
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() != Qt.MouseButton.LeftButton or self._settings.lock_position:
+        if event.button() != Qt.MouseButton.LeftButton:
             return
         pos = event.position()
+        # Los botones (micrófono y cerrar) funcionan aunque la posición esté
+        # bloqueada y también con el mouse real; no inician arrastre.
         if self._close_rect().contains(pos):
             self.close_requested.emit()
             event.accept()
+            return
+        if self._mic_rect().contains(pos):
+            if self._settings.voice_enabled:
+                self.voice_toggle_requested.emit()
+            event.accept()
+            return
+        if self._settings.lock_position:
             return
         resize_rect = QRectF(self.width() - 28.0, self.height() - 28.0, 28.0, 28.0)
         if resize_rect.contains(pos):
             self._drag_mode = "resize"
             self._resize_start = event.globalPosition().toPoint()
             self._resize_size = (self.width(), self.height())
-        elif pos.y() <= _TITLE_H:
+        elif pos.y() <= self._title_h():
             self._drag_mode = "move"
             self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
         if self._drag_mode is not None:
